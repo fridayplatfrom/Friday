@@ -22,10 +22,16 @@ test('wire expansion fails explicitly before oversize Kimi submission',()=>{
 });
 
 test('real Kimi bridge transports context as one line while retaining native request purpose and exact data',async t=>{
- const token='synthetic-kimi-wire-token-long-enough';const bridge=await new BrowserBridge({token,port:0,timeoutMs:3000,connectionGraceMs:1000}).start();t.after(()=>bridge.close());
+ // This verifies the wire payload, not wall-clock connection grace. Under a
+ // busy Windows test run the synthetic poll could arrive after its 1s grace.
+ // Keep the injected protocol clock fixed and bound the fixture by cancellation.
+ const token='synthetic-kimi-wire-token-long-enough',abort=new AbortController();
+ const bridge=await new BrowserBridge({token,port:0,timeoutMs:3000,connectionGraceMs:1000,now:()=>0}).start();t.after(()=>{abort.abort();return bridge.close();});
  const post=async(path,body)=>(await fetch(`http://127.0.0.1:${bridge.port}${path}`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
  const original='Context part\n{"literal":"$value\\nsecond"}';
- const received=(async()=>{const events=[];for await(const event of bridge.request('kimi-web',original,undefined,{sessionId:'wire-test',purpose:'context'}))events.push(event);return events;})();
+ const timer=setTimeout(()=>abort.abort(),15000);timer.unref();t.after(()=>clearTimeout(timer));
+ const received=(async()=>{const events=[];for await(const event of bridge.request('kimi-web',original,abort.signal,{sessionId:'wire-test',purpose:'context'}))events.push(event);return events;})();
+ received.catch(()=>{}); // Assertion cleanup must not create an unhandled rejection.
  let command;for(let i=0;i<50&&!command;i++){command=(await post('/poll',{sites:['kimi-web']})).commands[0];if(!command)await delay(10);}
  assert.ok(command);assert.equal(command.purpose,'task');assert.equal(bridge.jobs.get(command.id).purpose,'context');assert.equal(/[\r\n]/.test(command.prompt),false);
  assert.equal(JSON.parse(command.prompt.slice(command.prompt.indexOf('{"requestText"'))).requestText,original);

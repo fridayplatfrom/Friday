@@ -74,7 +74,7 @@ test('a malformed or unauthorized batch emits no partial tool calls',async()=>{
  [{name:'read',arguments:{}},{name:'list',arguments:[]}]] ){
    const f=fixture([{type:'done',text:TOOL_PREFIX+JSON.stringify(body)}]);const prepared=await f.adapter.prepareCall('browser-web','chatgpt-web');
    const chunks=await collect(prepared.stream(options));assert.equal(chunks.some(x=>x.type==='tool-call-delta'),false);
-   assert.equal(chunks.at(-1).reason.kind,'error');assert.equal(f.calls.length,1);
+   assert.equal(chunks.at(-1).reason.kind,'error');assert.equal(f.calls.length,2);assert.match(f.calls[1].prompt,/executed NOTHING|No calls from that reply/);
  }
 });
 

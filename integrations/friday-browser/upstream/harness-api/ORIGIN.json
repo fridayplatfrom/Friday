@@ -1,0 +1,45 @@
+{
+  "repository": "https://github.com/deepseek-ai/deepseek-harness",
+  "commit": "39163dd30f703a79079e2d2446545cff3c453738",
+  "package": "packages/llm/llm-pi-ai",
+  "sdk": "@earendil-works/pi-ai@1.3.0",
+  "browserReuse": "Exact upstream stream.ts and replay.ts. Browser ports provide brand/error types; pi-ai provides native wire transports. This does not bundle the Cordis runtime.",
+  "files": [
+    {
+      "file": "index.ts",
+      "sha256": "37a711b726d43cb143333fa6af893d0246cec903eb47b54823b5772cc4bb0b22"
+    },
+    {
+      "file": "adapter.ts",
+      "sha256": "2f2ad1a12c6a779d1a44c1f33558641b20b6ac9ca67fa3951f2e9bc8756ffcd2"
+    },
+    {
+      "file": "context.ts",
+      "sha256": "381ed69f15ef304f9e1ff095914f2e705cd768598cdb98a00530f3baecd219be"
+    },
+    {
+      "file": "stream.ts",
+      "sha256": "a835a110ad769a2208e42224cbbd6d6239adb39508718f011ea0ad602bf035c5"
+    },
+    {
+      "file": "provider.ts",
+      "sha256": "d8499ec0e8e6195c29dec38518cacdab9626a6c8d188f07fca30867ac88e978f"
+    },
+    {
+      "file": "replay.ts",
+      "sha256": "d181b1f4cb2725dcc5b83436e3b66a959d28002a076b26d68d02865d1b3f9cbf"
+    },
+    {
+      "file": "types.ts",
+      "sha256": "4872e0b11250d1d50c78f573bd3fd77c701b1e3796e4b814490fb321e7d27f32"
+    },
+    {
+      "file": "package.json",
+      "sha256": "269ec619e129887883ae932d25258df3d885c668eca0cca053d09c08492451b2"
+    },
+    {
+      "file": "LICENSE",
+      "sha256": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be"
+    }
+  ]
+}

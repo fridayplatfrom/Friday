@@ -1,7 +1,20 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';import fs from 'node:fs';
-import {arrangeBackgroundViews,presentedDock} from '../desktop/background.mjs';
+import {arrangeBackgroundViews,presentedDock,providerMessageNeedsLoad} from '../desktop/background.mjs';
 import {WebsiteTabManager} from '../extension/tab-manager.js';
 function view(name){return {name,shown:false,setVisible(value){this.shown=value;},setBounds(value){this.bounds=value;}};}
+test('unchanged dock polls preserve native view order and avoid visibility focus churn',()=>{
+ let visible=0,reorders=0;const a=view('provider'),native=view('native');a.setVisible=()=>visible++;
+ const input={contentView:{addChildView:()=>reorders++},harness:native,pages:[{id:1,view:a}],dock:{visible:true,pageId:1,bounds:{x:1,y:1,width:200,height:200}},healthy:true,width:900,height:600};
+ arrangeBackgroundViews(input);arrangeBackgroundViews(input);arrangeBackgroundViews(input);
+ assert.equal(visible,1);assert.equal(reorders,2);
+});
+
+test('passive status never wakes dormant saved tabs, while actual task readiness and capture do',()=>{
+ for(const type of ['harness-listen','harness-connection-notice'])assert.equal(providerMessageNeedsLoad({type}),false);
+ for(const type of ['harness-ping','harness-run','harness-pulse','harness-cancel'])assert.equal(providerMessageNeedsLoad({type}),true);
+ const source=fs.readFileSync(new URL('../desktop/main.mjs',import.meta.url),'utf8');
+ assert.ok(source.indexOf('!providerMessageNeedsLoad(message)')<source.indexOf('if(p)ensureLoaded(p)'));
+});
 test('restored provider tabs remain concealed until explicit reveal in the same session and site',()=>{
  const dock={site:'chatgpt-web',sessionId:'one',visible:true};
  assert.equal(presentedDock(dock,null).visible,false);

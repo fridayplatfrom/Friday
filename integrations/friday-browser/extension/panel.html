@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Friday</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="chat-cards.css"><link rel="stylesheet" href="drawing.css"></head>
+<body class="panel">
+<header><a class="brand" href="home.html" target="_blank" aria-label="Friday home"><span class="mark" aria-hidden="true"></span>Friday<span class="mint">.</span></a><div class="header-actions"><button id="new-chat" class="icon" aria-label="New chat" title="New chat">＋</button><button id="preferences" class="icon" aria-label="Controls" title="Controls">☷</button></div></header>
+<nav aria-label="Friday sections"><button class="selected" data-view="work">Chat</button><button data-view="connect">Models</button><button data-view="history">History</button><button data-view="space">Space</button><button data-view="workflows">Tasks</button></nav>
+<div id="notice" role="alert" hidden></div>
+<div class="workspace-bar"><select id="workspace-select" aria-label="Workspace"></select><button id="workspace-new" type="button" class="text-button" title="New workspace">＋</button></div>
+<main>
+<section id="work" class="view">
+<section id="queue-list" class="queue-list" aria-label="Task queue" hidden></section>
+<div id="welcome"><h1>Ask Friday.</h1></div>
+<div id="timeline" aria-live="polite"></div>
+<div id="task-head" hidden><div class="status"><i id="status-dot"></i><span id="status-text" role="status"></span><button id="task-assets" class="text-button" type="button">Files</button><button id="pause-task" class="text-button">Pause</button><button id="stop" class="text-button">Stop</button></div></div>
+<section id="question-card" class="approval" hidden><form id="question-form"><div id="question-fields"></div><button class="primary">Send answers</button></form></section>
+<section id="recovery-card" class="recovery-card" aria-label="Task recovery" hidden></section>
+<div id="stream" class="stream" hidden></div>
+<div id="approval" class="approval" hidden><h2 id="approval-title"></h2><p id="approval-element"></p><pre id="approval-detail"></pre><div class="row"><button id="approve" class="primary">Allow once</button><button id="reject">Cancel</button></div></div>
+<div id="permission" class="approval" hidden><h2>Allow this page?</h2><p id="permission-site"></p><button id="grant-site" class="primary">Allow</button></div>
+<button id="resume" hidden>Reconnect</button>
+</section>
+<section id="space" class="view" hidden><h1>Space</h1><button id="open-library" type="button" class="text-button">Research & shopping</button><div id="space-content"></div></section><section id="workflows" class="view" hidden><h1>Tasks</h1><div id="workflows-content"></div></section>
+<section id="history" class="view" hidden><h1>History</h1><input id="history-search" class="history-search" type="search" placeholder="Search saved chats" aria-label="Search saved chats"><div id="history-list"></div><div id="history-preview"></div></section>
+</main>
+<button id="jump-latest" class="jump-latest" type="button" hidden>↓ Jump to latest</button>
+<footer><form id="compose"><div class="composer">
+<div id="selection-draft" hidden><div id="selection-content"></div><button type="button" id="remove-selection" class="icon" aria-label="Remove selection">×</button></div>
+<textarea id="prompt" rows="3" placeholder="Ask anything…" aria-label="Task for Friday" maxlength="6000"></textarea>
+<p id="upload-status" role="status" hidden></p><div class="composer-bottom"><button type="button" id="attach-files" class="capture-button" title="Attach files" aria-label="Attach files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 12l7-7a3 3 0 014 4L9 19a5 5 0 01-7-7L12 2m-7 13L15 5"/></svg></button><button type="button" id="select-screen" class="capture-button" aria-label="Select screen" title="Select screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M7 7h10v10H7z"/></svg></button><label class="consent"><input type="checkbox" id="consent" checked>Page context</label><button type="button" id="connection-label" class="text-button" disabled>Choose model</button><button id="send" class="send" disabled aria-label="Start task">↑</button></div>
+</div></form></footer>
+<div id="controls" class="controls-popover" hidden><label class="consent"><input type="checkbox" id="ask-before-actions">Ask before actions</label><label class="consent"><input type="checkbox" id="protect-page" checked>Protect page during tasks</label><button id="all-websites" class="text-button">Allow all task websites</button><button id="clear-page-drawing" class="text-button">Clear page drawing</button><button id="page-annotations" class="text-button">Page annotations</button><button id="drawing-studio" class="text-button">Drawings</button><button id="live-browser" class="text-button">Live browser</button><button id="record-workflow" class="text-button">Save task as workflow</button><button id="save-checkpoint" class="text-button">Save checkpoint</button><button id="handoff-model" class="text-button">Hand off current task</button><button id="mcp-settings" class="text-button">Connected tools · MCP</button><label class="consent"><input type="checkbox" id="automatic" checked>Automatic navigation</label><label class="consent"><input type="checkbox" id="show-cursor" checked>Show automation cursor</label><label class="consent"><input type="checkbox" id="show-link-previews" checked>Link previews</label><button id="enable-debugger" class="text-button" aria-pressed="false">Native controls</button><button id="enable-downloads" class="text-button">Downloads</button><button id="preview-local-file" class="text-button">Preview a local file</button><button id="clear-images" class="text-button">Remove saved images</button><button id="export-diagnostics" class="text-button">Export support report</button><label>Keep saved chats<select id="retention-days" aria-label="Saved chat retention"><option value="0">Forever</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></label><details><summary>Connection details</summary><p id="connection-detail" style="max-width:290px;white-space:normal;overflow-wrap:anywhere"></p></details></div>
+<script type="module" src="panel.mjs"></script></body></html>
+
+

@@ -5,7 +5,7 @@ import {prepareContext} from '../context.mjs';
 import {BrowserAdapter} from '../index.mjs';
 import {SessionStore} from '../session-store.mjs';
 
-const frame=part=>JSON.parse(part.prompt.split('\nFRIDAY_CONTEXT_PART_JSON\n')[1]);
+const frame=part=>JSON.parse(part.prompt.split('\nFRIDAY_CONTEXT_PART_JSON\n')[1].split('\nFRIDAY_CONTEXT_PART_END\n')[0]);
 const collect=async stream=>{const result=[];for await(const chunk of stream)result.push(chunk);return result;};
 const large=()=>({sessionId:'long-task',model:'chatgpt-web',system:'Harness owns permissions. Keep original constraints.',tools:[{name:'read',parameters:{type:'object',properties:{path:{type:'string'}},required:['path']},description:'Detailed tool reference '.repeat(2000)}],messages:[{role:'user',content:[{type:'text',text:'Preserve every instruction. '+ 'Unicode 🐾, quotes " and escapes \\ '.repeat(3000)}]}]});
 
@@ -15,9 +15,12 @@ test('multipart context is lossless, bounded per message, and keeps exact schema
  const frames=transfer.parts.map(frame);assert.deepEqual(frames.map(x=>x.part),frames.map((_,i)=>i+1));
  assert.ok(frames.every(x=>x.total===frames.length&&x.transferId==='test-transfer'));
  const restored=JSON.parse(frames.map(x=>x.content).join(''));
- assert.deepEqual(restored,{system:input.system,tools:input.tools,messages:input.messages});
+ assert.deepEqual(restored,{system:input.system,tools:input.tools,messages:input.messages,activeRequest:{text:input.messages[0].content[0].text}});
  assert.equal(JSON.stringify(input),before);assert.ok(transfer.parts.every(part=>part.prompt.includes('Do not act')));
  assert.match(transfer.prompt,/test-transfer is complete/);
+  assert.ok(transfer.prompt.startsWith('FRIDAY_CONTEXT_COMMIT test-transfer\n'));
+  assert.match(transfer.prompt,/Do not acknowledge the transfer again/);
+  assert.ok(transfer.parts.every(part=>!part.prompt.startsWith('FRIDAY_CONTEXT_COMMIT')));
 });
 
 test('oversized envelopes use transfer fallback, but unsupported blocks and total-budget violations fail explicitly',()=>{
@@ -60,4 +63,13 @@ test('bad context acknowledgement, including a tool prefix, prevents task commit
 test('cancellation during context transfer cannot commit or replay a task',async()=>{
  const abort=new AbortController(),f=harness({abort});await assert.rejects(collect(f.adapter.stream({...large(),signal:abort.signal})),{name:'AbortError'});
  assert.equal(f.calls.length,1);assert.equal(f.calls[0].purpose,'context');assert.equal(f.bridge.sessions.get('long-task').contextCheckpoint,undefined);
+});
+
+test('Gemini echoed request identifier receives one data-only correction before commit',async()=>{
+ const calls=[];let corrected=false;const bridge={sessions:new SessionStore(),async *request(site,prompt,signal,meta){calls.push({prompt,...meta});if(meta.purpose==='context'){const ack=prompt.match(/Reply ONLY with exactly: ([^\n]+)/)[1];if(!corrected){corrected=true;yield {type:'done',text:'HARNESS_REQUEST_ID 11111111-1111-4111-8111-111111111111'};}else yield {type:'done',text:ack};}else yield {type:'done',text:TOOL_PREFIX+JSON.stringify({name:'read',arguments:{path:'once'}})};}};
+ const chunks=await collect(new BrowserAdapter(bridge,{introduction:false}).stream({...large(),model:'gemini-web'}));assert.match(calls[1].prompt,/SAME non-executable fragment/);assert.ok(calls.filter(c=>c.purpose==='context').every(c=>c.prompt.length<=28000));assert.equal(calls.filter(c=>c.purpose==='task').length,1);assert.equal(chunks.filter(c=>c.type==='tool-call-delta').length,1);
+});
+
+test('repeated wrong identifiers and an interrupted acknowledgement correction never commit a task',async()=>{
+ for(const mode of ['wrong-again','transport']){let calls=0;const bridge={sessions:new SessionStore(),async *request(_site,_prompt,_signal,meta){calls++;assert.equal(meta.purpose,'context');if(calls===2&&mode==='transport')throw Error('Connection lost during acknowledgement correction');yield {type:'done',text:'HARNESS_REQUEST_ID 11111111-1111-4111-8111-111111111111'};}};await assert.rejects(collect(new BrowserAdapter(bridge,{introduction:false}).stream({...large(),model:'gemini-web'})),mode==='transport'?/Connection lost/:/not acknowledged/);assert.equal(calls,2);assert.equal(bridge.sessions.get('long-task').contextCheckpoint,undefined);}
 });

@@ -1,9 +1,0 @@
-__pycache__/
-.pytest_cache/
-*.py[cod]
-node_modules/
-.venv/
-.env
-runs/
-weights/
-playwright-report/

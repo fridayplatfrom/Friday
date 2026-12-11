@@ -31,8 +31,8 @@ export class WorkspaceBrowserState{
   if(existsSync(this.file)){
    let saved;try{saved=JSON.parse(readFileSync(this.file,'utf8'));}catch{throw new Error('Browser workspace state is damaged; preserve it for recovery.');}
    if(!saved||typeof saved!=='object'||Array.isArray(saved))throw new Error('Browser workspace state is invalid. Preserve it for recovery.');
-   const statuses=new Set(['started','completed','uncertain','confirmed-applied','confirmed-not-applied']);
-   const actionsValid=Array.isArray(saved.actions)&&saved.actions.every(action=>action&&typeof action.id==='string'&&action.id.length>0&&typeof action.sessionId==='string'&&typeof action.tool==='string'&&action.tool.startsWith('browser_')&&/^[a-f0-9]{64}$/.test(action.digest)&&statuses.has(action.status)&&Number.isFinite(action.startedAt)&&(action.delivered===undefined||typeof action.delivered==='boolean'));
+   const statuses=new Set(['started','completed','uncertain','confirmed-applied','confirmed-not-applied','retired-uncertain']);
+   const actionsValid=Array.isArray(saved.actions)&&saved.actions.every(action=>action&&typeof action.id==='string'&&action.id.length>0&&typeof action.sessionId==='string'&&typeof action.tool==='string'&&action.tool.startsWith('browser_')&&/^[a-f0-9]{64}$/.test(action.digest)&&statuses.has(action.status)&&Number.isFinite(action.startedAt)&&(action.delivered===undefined||typeof action.delivered==='boolean')&&(action.taskId===undefined||typeof action.taskId==='string'&&action.taskId.length>0&&action.taskId.length<=200)&&(action.submission===undefined||typeof action.submission==='boolean'));
    if(saved.version!==1||saved.key!==identity.key||saved.directory!==identity.directory||!Array.isArray(saved.tabs)||saved.tabs.length>40||saved.tabs.some(tab=>typeof tab!=='string')||!Number.isSafeInteger(saved.revision)||saved.revision<0||!Number.isInteger(saved.activeIndex)||saved.activeIndex<0||!actionsValid||new Set(saved.actions.map(a=>a.id)).size!==saved.actions.length)throw new Error('Browser workspace state is invalid or does not match this workspace. Preserve it for recovery.');
    this.state=saved;
   }
@@ -44,11 +44,13 @@ export class WorkspaceBrowserState{
  pending(){return this.state.actions.filter(a=>a.status==='uncertain'||a.status==='started'||a.status==='completed'&&!a.delivered);}
  checkBegin(call){
   if(this.state.actions.some(a=>a.id===call.id))throw new Error('This browser action already has a receipt. It was not replayed. Inspect its saved native result.');
+  if(this.state.actions.some(a=>a.status==='retired-uncertain'&&a.tool===call.tool&&a.digest===call.digest))throw new Error('This exact browser action was retired with an unknown outcome. It must not be replayed under another call ID.');
   if(this.pending().length)throw new Error('An interrupted browser action may already have applied. Inspect the page and review its receipt in Friday before another browser write. Nothing was replayed.');
+  if(call.submission&&call.taskId&&this.state.actions.some(a=>a.submission&&a.taskId===call.taskId&&a.sessionId===call.sessionId&&a.tool===call.tool&&a.digest===call.digest&&a.status!=='confirmed-not-applied'))throw Error('FRIDAY_DUPLICATE_SUBMISSION: this identical text submission already has a receipt in the current task. Nothing was repeated. Inspect the existing result and actual page; a successful input tool is not proof of a successful search or post. Do not change target references just to repeat it.');
  }
  begin(call){
   this.checkBegin(call);
-  const record={id:call.id,sessionId:call.sessionId,tool:call.tool,digest:call.digest,status:'started',startedAt:Date.now()};
+  const record={id:call.id,sessionId:call.sessionId,tool:call.tool,digest:call.digest,status:'started',startedAt:Date.now(),...(call.taskId?{taskId:call.taskId}:{}),...(call.submission?{submission:true}:{})};
   this.state.actions.push(record);this.save();return record;
  }
  settle(id,success){const action=this.state.actions.find(a=>a.id===id);if(!action)return;action.status=success?'completed':'uncertain';action.endedAt=Date.now();this.save();}
@@ -60,5 +62,11 @@ export class WorkspaceBrowserState{
   const action=this.state.actions.find(a=>a.id===id);if(!action||!this.pending().includes(action)||action.status==='started')throw new Error('Only an interrupted or unacknowledged action can be reviewed.');
   action.status=decision;action.reviewedAt=Date.now();action.reviewId=randomUUID();this.save();
  }
- summary(){return {key:this.state.key,directory:this.state.directory,tabs:this.state.tabs,activeIndex:this.state.activeIndex,revision:this.state.revision,pending:this.pending(),recent:this.state.actions.slice(-8),persistent:true};}
+ retire(id,revision){
+  if(revision!==this.state.revision)throw new Error('Browser recovery state changed. Refresh before retiring.');
+  const action=this.state.actions.find(a=>a.id===id);
+  if(!action||action.status!=='uncertain'||action.tool!=='browser_select_option'||action.submission)throw new Error('Only an owner-abandoned uncertain dropdown selection can be retired. Submissions and other actions require outcome review.');
+  action.status='retired-uncertain';action.reviewedAt=Date.now();action.reviewId=randomUUID();action.resolution='Owner abandoned this selection. Outcome remains unknown; never replay it.';this.save();
+ }
+ summary(){return {key:this.state.key,directory:this.state.directory,tabs:this.state.tabs,activeIndex:this.state.activeIndex,revision:this.state.revision,pending:this.pending(),retired:this.state.actions.filter(a=>a.status==='retired-uncertain'),recent:this.state.actions.slice(-8),persistent:true};}
 }

@@ -1,19 +1,23 @@
 import {DesktopBrowserGuests} from './native-browser-guests.mjs';
 import {startTaskBrowserRelay} from './task-browser-relay.mjs';
 import {realpathSync} from 'node:fs';
-import {app,BrowserWindow,WebContentsView,session,ipcMain,dialog,Menu} from 'electron';
+import {app,BrowserWindow,WebContentsView,session,ipcMain,dialog,Menu,webContents} from 'electron';
 import fs from 'node:fs';
 import {join,dirname,basename} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {homedir} from 'node:os';
 import {randomUUID} from 'node:crypto';
+import {providerLoading,focusPresentedProvider} from './provider-loading.mjs';
 import {DesktopState} from './state.mjs';
+import {waitForOwnerLogin} from './login-ready.mjs';
 import {submitOnce} from './submission.mjs';
+import {insertProviderText} from './editor-input.mjs';
+import {ProviderInjection} from './provider-injection.mjs';
 import {Signal,providerURL,siteForURL,desktopProviders,navigationAllowed,localHarness,pageMessageTypes} from './policy.mjs';
 import {dockBounds} from './dock.mjs';
 import {WebsiteTabManager} from '../extension/tab-manager.js';
 import {RecoveryBudget,recoveryTarget} from './recovery.mjs';
-import {arrangeBackgroundViews,presentedDock} from './background.mjs';
+import {arrangeBackgroundViews,presentedDock,providerMessageNeedsLoad} from './background.mjs';
 import {fridayTheme} from './theme.mjs';
 import {FirstRunSetup} from './onboarding.mjs';
 import {setupSession} from '../setup-test.mjs';
@@ -64,10 +68,16 @@ async function start(){
  let harness;
  let dock=null;let dockQueue=Promise.resolve();let revealedProvider=null;
  let setupFlow,setupDock=null;
- const layout=()=>{if(win.isDestroyed())return;const [width,height]=win.getContentSize();arrangeBackgroundViews({contentView:win.contentView,harness,pages:pages.values(),dock:setupFlow?.visible?setupDock:presentedDock(dock,revealedProvider),healthy:harnessHealthy,width,height});};
+ const layout=()=>{if(win.isDestroyed())return;const [width,height]=win.getContentSize();arrangeBackgroundViews({contentView:win.contentView,harness,pages:pages.values(),dock:setupFlow?.visible?((pages.get(setupFlow.pageId)?.documentLoaded||pages.get(setupFlow.pageId)?.hasPresentedDocument)?setupDock:null):presentedDock(dock,revealedProvider),healthy:harnessHealthy,width,height});for(const page of pages.values())focusPresentedProvider(page,!!(setupFlow?.visible&&setupDock?.visible&&setupDock.pageId===page.id&&page.documentLoaded));};
  const focus=id=>{const p=pages.get(id);if(!p)throw Error('Unknown desktop tab');activeId=id;selectedSite=p.site;lastTabs[p.site]=id;state.data.lastTabs=lastTabs;ensureLoaded(p);const owner=Object.values(state.data.storage.harnessWebsitePairs||{}).find(pair=>pair.tabId===id);if(!restoringTabs){revealedProvider={site:p.site,sessionId:owner?.sessionId||workspaceSession()};harness?.webContents.send('friday-native-focus',revealedProvider);}layout();saveTabs();};
+ const providerInjection=new ProviderInjection({siteForURL,loadScripts:()=>['provider-catalog.js','turns.js','transfers.js','two-way.js','content.js'].map(name=>({code:fs.readFileSync(join(extension,name),'utf8'),url:'friday-local://'+name})),onReady:()=>publish(),onFailure:(p,error)=>{diagnose('provider-injection-failed',{site:p.site,message:String(error.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,300)});state.data.storage.lastStatus='Page connector failed to initialize';publish();}});
  const fromEvent=event=>{const p=[...pages.values()].find(p=>p.view.webContents===event.sender);if(!p||event.senderFrame!==event.sender.mainFrame||siteForURL(event.senderFrame.url)!==p.site)throw Error('Untrusted Friday page sender');return p;};
  ipcMain.on('friday-native-session',(event,id)=>{if(event.sender!==harness?.webContents||event.senderFrame!==event.sender.mainFrame||!localHarness(event.senderFrame.url)||!/^session-[a-f0-9-]{36}$/i.test(id||''))return;if(state.data.nativeSessionId!==id){state.data.nativeSessionId=id;dock=null;revealedProvider=null;layout();state.save();publish();}});
+ ipcMain.handle('friday-native-session-ready',(event,id)=>{
+   if(event.sender!==harness?.webContents||event.senderFrame!==event.sender.mainFrame||!localHarness(event.senderFrame.url)||!/^session-[a-f0-9-]{36}$/i.test(id||''))throw Error('Untrusted browser conversation confirmation.');
+   if(state.data.nativeSessionId!==id){state.data.nativeSessionId=id;dock=null;revealedProvider=null;layout();state.save();publish();}
+   return {sessionId:state.data.nativeSessionId};
+ });
  ipcMain.on('friday-reveal-provider',(event,input)=>{if(event.sender!==harness?.webContents||event.senderFrame!==event.sender.mainFrame||!localHarness(event.senderFrame.url)||input?.sessionId!==state.data.nativeSessionId||!desktopProviders.some(p=>p.id===input.site))return;revealedProvider={site:input.site,sessionId:input.sessionId};layout();});
  ipcMain.on('friday-native-diagnostic',(event,input)=>{if(event.sender!==harness?.webContents||event.senderFrame!==event.sender.mainFrame||!localHarness(event.senderFrame.url)||!['runtime-error','unhandled-rejection'].includes(input?.kind))return;diagnose('interface-'+input.kind,{message:String(input.message).replace(/token=[^\s&]+/gi,'token=[redacted]').slice(0,500)});});
  ipcMain.on('friday-native-dock',(event,input)=>{
@@ -101,27 +111,33 @@ async function start(){
    // control once; it does not require OS focus or expose the provider page.
    return submitOnce(state,{tabId:p.id,origin:new URL(event.senderFrame.url).origin,jobId:input.id,x:input.x,y:input.y,width,height},()=>{});
  });
+ ipcMain.handle('friday-editor-insert',(event,input)=>{
+   const page=fromEvent(event),previous=webContents.getFocusedWebContents();
+   return insertProviderText(page,input,{restoreFocus:()=>{if(previous&&!previous.isDestroyed())previous.focus();}});
+ });
  ipcMain.on('friday-receipts',(event,input)=>{try{const p=fromEvent(event),origin=new URL(event.senderFrame.url).origin;if(input?.action==='read')event.returnValue=state.receipts(p.id,origin);else{state.receipt(p.id,origin,input.key,input.value);event.returnValue={ok:true};}}catch{event.returnValue={ok:false};}});
  ipcMain.on('friday-command-result',(event,{nonce,result}={})=>{let p;try{p=fromEvent(event);}catch{return;}const call=pending.get(nonce);if(call?.id===p.id){clearTimeout(call.timer);pending.delete(nonce);call.resolve(result);}});
- const sendMessage=(id,message)=>new Promise((resolve,reject)=>{const p=pages.get(id);if(p)ensureLoaded(p);if(!p||!p.ready)return reject(Error('Receiving end does not exist; page loading.'));if(message.type==='harness-run')p.assignedJob=message.id;if(message.type==='harness-cancel'&&p.assignedJob===message.id)p.assignedJob=null;const nonce=randomUUID(),timer=setTimeout(()=>{pending.delete(nonce);reject(Error('Desktop page listener timed out'));},35000);pending.set(nonce,{id,resolve,reject,timer});p.view.webContents.send('friday-command',{nonce,message});});
+ const sendMessage=(id,message)=>new Promise((resolve,reject)=>{const p=pages.get(id);if(p&&!p.loadingStarted&&!providerMessageNeedsLoad(message))return resolve({ok:true,dormant:true});if(p)ensureLoaded(p);if(!p||!p.ready)return reject(Error('Receiving end does not exist; page loading.'));if(message.type==='harness-run')p.assignedJob=message.id;if(message.type==='harness-cancel'&&p.assignedJob===message.id)p.assignedJob=null;const nonce=randomUUID(),timer=setTimeout(()=>{pending.delete(nonce);reject(Error('Desktop page listener timed out'));},35000);pending.set(nonce,{id,resolve,reject,timer});p.view.webContents.send('friday-command',{nonce,message});});
  const protect=(wc,site)=>{
-   const permitted=url=>navigationAllowed(url)&&(!siteForURL(url)||siteForURL(url)===site);
-   wc.on('will-navigate',(event,url)=>{if(!permitted(url))event.preventDefault();});
-   wc.on('will-redirect',(event,url)=>{if(!permitted(url))event.preventDefault();});
-   wc.setWindowOpenHandler(({url})=>permitted(url)?{action:'allow',overrideBrowserWindowOptions:{title:'Friday · Sign in',webPreferences:{session:wc.session,contextIsolation:true,nodeIntegration:false,sandbox:true}}}:{action:'deny'});
+   const blocked=url=>{let origin;try{origin=new URL(url).origin;}catch{origin='invalid';}diagnose('provider-navigation-blocked',{site,origin});const page=[...pages.values()].find(p=>p.view.webContents===wc);if(page)page.loadError='Sign-in destination '+origin+' was blocked. Check this provider’s connection settings.';state.data.storage.lastStatus='Sign-in navigation blocked for '+site+' ('+origin+').';};
+   const permitted=url=>navigationAllowed(url,site)&&(!siteForURL(url)||siteForURL(url)===site);
+   wc.on('will-navigate',(event,url)=>{if(!permitted(url)){blocked(url);event.preventDefault();}});
+   wc.on('will-redirect',(event,url)=>{if(!permitted(url)){blocked(url);event.preventDefault();}});
+   wc.setWindowOpenHandler(({url})=>{if(!permitted(url))blocked(url);return permitted(url)?{action:'allow',overrideBrowserWindowOptions:{title:'Friday · Sign in',webPreferences:{session:wc.session,contextIsolation:true,nodeIntegration:false,sandbox:true}}}:{action:'deny'};});
    wc.on('did-create-window',popup=>protect(popup.webContents,site));
  };
- const ensureLoaded=p=>{if(p.loadingStarted)return;p.loadingStarted=true;void p.view.webContents.loadURL(p.lastChatURL).catch(()=>{p.loadingStarted=false;state.data.storage.lastStatus='Website could not load. Inspect its page before retrying; no prompt was submitted.';publish();});};
+ const ensureLoaded=p=>{if(p.loadingStarted)return;p.loadingStarted=true;p.loadStartedAt=Date.now();void p.view.webContents.loadURL(p.lastChatURL).catch(()=>{p.loadingStarted=false;state.data.storage.lastStatus='Website could not load. Inspect its page before retrying; no prompt was submitted.';publish();});};
  const create=async({url='https://chatgpt.com/',id,active=true,lazy=false}={})=>{
    const site=siteForURL(url);if(!site)throw Error('Unsupported provider website');
    id??=Math.max(0,...pages.keys())+1;
    const view=new WebContentsView({webPreferences:{session:getProfile(site),preload:join(here,'provider-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false,focusOnNavigation:false}});
    const p={id,site,view,ready:false,lastChatURL:providerURL(url),loadingStarted:false};pages.set(id,p);view.setBounds({x:0,y:0,width:1100,height:800});view.setVisible(true);win.contentView.addChildView(view);layout();protect(view.webContents,site);
-   view.webContents.on('did-start-navigation',(_e,_url,_inPlace,main)=>{if(main&&!_inPlace)p.ready=false;});
+   view.webContents.on('did-start-navigation',(_e,_url,_inPlace,main)=>{if(main&&!_inPlace){p.documentGeneration=(p.documentGeneration||0)+1;p.ready=false;p.documentLoaded=false;p.loadError=null;p.loadStartedAt=Date.now();p.inputPresented=false;}});
    view.webContents.on('did-navigate-in-page',()=>{const value=providerURL(view.webContents.getURL(),site);if(value){p.lastChatURL=value;updated.emit(id,{url:value},describe(p));saveTabs();}});
    view.webContents.on('did-navigate',()=>{const value=providerURL(view.webContents.getURL(),site);if(value){p.lastChatURL=value;updated.emit(id,{url:value},describe(p));saveTabs();}});
    view.webContents.on('page-title-updated',publish);
-   const keepRunning=()=>{view.webContents.setBackgroundThrottling(false);diagnose('provider-background-ready',{site:p.site,tabId:p.id});};
+   view.webContents.on('did-fail-load',(_event,code,description,_url,main)=>{if(main&&code!==-3){p.loadError=String(description).slice(0,120);p.documentLoaded=false;}});
+   const keepRunning=()=>{p.documentLoaded=true;p.hasPresentedDocument=true;view.webContents.setBackgroundThrottling(false);diagnose('provider-background-ready',{site:p.site,tabId:p.id});void providerInjection.ensure(p);};
    view.webContents.on('dom-ready',keepRunning);view.webContents.on('did-finish-load',keepRunning);
    view.webContents.on('render-process-gone',(_event,details)=>{
      p.ready=false;diagnose('provider-renderer-gone',{site:p.site,tabId:p.id,reason:details.reason,exitCode:details.exitCode});
@@ -136,11 +152,8 @@ async function start(){
    view.webContents.on('preload-error',(_event,_path,error)=>diagnose('provider-preload-error',{site:p.site,message:String(error.message).slice(0,300)}));
    if(active)focus(id);else{if(!lazy)ensureLoaded(p);layout();saveTabs();}return describe(p);
  };
- ipcMain.on('friday-page-ready',event=>{let p;try{p=fromEvent(event);}catch{return;}if(p.ready)return;
-   p.view.webContents.setBackgroundThrottling(false);
-   const scripts=['provider-catalog.js','turns.js','transfers.js','two-way.js','content.js'].map(name=>({code:fs.readFileSync(join(extension,name),'utf8'),url:'friday-local://'+name}));
-   void p.view.webContents.executeJavaScriptInIsolatedWorld(999,scripts).then(()=>{p.ready=true;publish();}).catch(()=>{state.data.storage.lastStatus='Page connector failed to initialize';publish();});
- });
+ ipcMain.on('friday-page-ready',event=>{let p;try{p=fromEvent(event);}catch{return;}p.view.webContents.setBackgroundThrottling(false);void providerInjection.ensure(p);});
+
  function onDownload(_event,item,wc){
    const p=[...pages.values()].find(p=>p.view.webContents===wc);if(!p||!providerURL(wc.getURL(),p.site)){item.cancel();return;}
    const filename=basename(item.getFilename()).replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,180)||'download';
@@ -177,6 +190,8 @@ async function start(){
  browserGuests.bind(harness.webContents);
  const nativeBrowserSender=event=>{if(event.sender!==harness.webContents||event.senderFrame!==harness.webContents.mainFrame||!localHarness(event.senderFrame.url))throw Error('Untrusted native Browser sender');};
  setupFlow=new FirstRunSetup({state,existing:existingInstallation,
+  pageStatus:()=>providerLoading(pages.get(setupFlow?.pageId)),
+  retry:async()=>{const page=pages.get(setupFlow.pageId);if(!page)throw Error('Choose a provider first.');page.loadError=null;page.ready=false;page.documentLoaded=false;page.inputPresented=false;page.loadStartedAt=Date.now();await page.view.webContents.loadURL(page.lastChatURL);},
   disable:async site=>{state.data.storage.sites=(state.data.storage.sites||[]).filter(value=>value!==site);state.save();},
   complete:(site,id)=>bridge('/desktop/setup-default',{clientId:state.data.clientId,site,id}),
   open:async site=>{
@@ -205,7 +220,7 @@ async function start(){
   if(input?.action!=='status'&&(await bridge('/status')).pending)throw Error('Finish the active Friday task first.');
   const result=await setupFlow.action(input);
   if(setupFlow.visible&&result.site&&!setupFlow.pageId)await setupFlow.open(result.site);
-  if(!setupFlow.visible)setupDock=null;layout();return result;
+  if(!setupFlow.visible)setupDock=null;layout();return setupFlow.snapshot();
  });
  ipcMain.on('friday-onboarding-dock',(event,input)=>{
   nativeBrowserSender(event);if(!setupFlow.visible||!setupFlow.pageId)return;
@@ -230,6 +245,10 @@ async function start(){
    taskRequests.set(nonce,{resolve,reject,timer});harness.webContents.send('friday-task-browser',{...input,nonce});
  });
  const taskRelay=await startTaskBrowserRelay({guests:browserGuests,file:join(homedir(),'.dsh/browser-connector/desktop-browser-control.json'),connect:async input=>{
+   // Persisted selection and header effects can lag behind a newly mounted
+   // conversation. Ask the actual native dock, not the requesting model, to
+   // prove ownership before any guest is opened or any tool is admitted.
+   await nativeTaskRequest({sessionId:input.sessionId,action:'ready'});
    if(input.sessionId!==state.data.nativeSessionId)throw Error('Select this Friday conversation before controlling its native Browser.');
    if(typeof input.directory!=='string')throw Error('A workspace directory is required.');
    const normalize=directory=>{const value=realpathSync(directory);return process.platform==='win32'?value.toLowerCase():value;};
@@ -242,7 +261,7 @@ async function start(){
      if(guestId){const lease=matches().find(l=>l.guest.id===guestId);if(!lease)throw Error('Unknown native task tab.');await nativeTaskRequest({sessionId:input.sessionId,tabId:lease.tabId,action:options.closeGuestId?'close':'focus'});if(options.focusGuestId)lease.guest.focus();return lease;}
      const existing=!options.fresh&&matches()[0];
      if(existing){await nativeTaskRequest({sessionId:input.sessionId,tabId:existing.tabId,action:'focus'});return existing;}
-     await nativeTaskRequest({sessionId:input.sessionId,action:'open',fresh:!!options.fresh,url:options.url||'https://example.com/'});
+     await nativeTaskRequest({sessionId:input.sessionId,action:'open',fresh:!!options.fresh,url:options.url||'http://127.0.0.1:8766/browser-blank'});
      for(let i=0;i<150;i++){const lease=matches().find(l=>!previous.has(l.guest.id));if(lease)return lease;await new Promise(resolve=>setTimeout(resolve,100));}
      throw Error('The native Browser tab has not attached yet. No tool action was replayed.');
    };
@@ -277,9 +296,7 @@ async function start(){
  harness.webContents.on('preload-error',(_event,_path,error)=>diagnose('interface-preload-error',{message:String(error.message).slice(0,300)}));
  harness.webContents.on('did-start-navigation',(_event,_url,inPlace,main)=>{if(main&&!inPlace){dock=null;layout();}});
  harness.webContents.on('will-navigate',(event,url)=>{if(!localHarness(url))event.preventDefault();});harness.webContents.setWindowOpenHandler(()=>({action:'deny'}));
- const logs=join(homedir(),'.dsh/logs'),latest=fs.readdirSync(logs).filter(n=>/^browser-.*\.out\.log$/.test(n)).sort((a,b)=>fs.statSync(join(logs,b)).mtimeMs-fs.statSync(join(logs,a)).mtimeMs)[0];
- const login=latest&&fs.readFileSync(join(logs,latest),'utf8').match(/http:\/\/127\.0\.0\.1:3030\/\?token=[^\s]+/)?.[0];
- if(!login)throw Error('Start the existing Friday Harness server first');
+ const login=await waitForOwnerLogin(join(homedir(),'.dsh/logs'));
  void harness.webContents.loadURL(login).catch(()=>{state.data.storage.lastStatus='Friday could not load. Wait for Harness and click Reconnect Friday.';publish();});
  const savedTabs=[...state.data.tabs],restoreActive=activeId;for(const tab of savedTabs.filter(t=>providerURL(t.url)))await create({...tab,active:false,lazy:true});
  if(!pages.size)await create();else focus(pages.has(restoreActive)?restoreActive:[...pages.keys()].at(-1));

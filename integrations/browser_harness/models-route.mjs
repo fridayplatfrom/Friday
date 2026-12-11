@@ -8,7 +8,7 @@ export function modelsHandler(connection, bridge) {
     }
     if(/^(?:127\.0\.0\.1|localhost):\d+$/.test(req.headers.host||''))bridge.harnessOrigin=`${req.socket?.encrypted?'https':'http'}://${req.headers.host}`;
     const url = new URL(req.url, 'http://localhost');
-    if(req.method==='GET'&&['/browser-models/ag-ui-client.mjs','/browser-models/interactions.mjs','/browser-models/onboarding-client.mjs','/browser-models/models-navigation.mjs'].includes(url.pathname)){
+    if(req.method==='GET'&&['/browser-models/task-status-client.mjs','/browser-models/ag-ui-client.mjs','/browser-models/interactions.mjs','/browser-models/onboarding-client.mjs','/browser-models/models-navigation.mjs','/browser-models/browser-restore.mjs','/browser-models/direct-model-menu.mjs','/browser-models/browser-session-ready.mjs'].includes(url.pathname)){
       const bytes=readFileSync(new URL('./'+url.pathname.split('/').at(-1),import.meta.url));
       res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'});return res.end(bytes);
     }
@@ -44,7 +44,7 @@ export function modelsHandler(connection, bridge) {
         return bridge.json(res,200,await bridge.recoverSession(input.sessionId));
       }
       if(req.method==='POST'&&url.pathname.startsWith('/browser-models/workspace-browser/')){
-        if(!bridge.workspaceBrowser||!['status','open','review','preview','focus'].includes(action))throw new Error('Workspace browser is not enabled.');
+        if(!bridge.workspaceBrowser||!['status','open','review','retire','preview','focus'].includes(action))throw new Error('Workspace browser is not enabled.');
         return bridge.json(res,200,await bridge.workspaceBrowser(action,await bridge.body(req)));
       }
       if(url.pathname==='/browser-models/ag-ui'&&req.method==='POST'){
@@ -64,6 +64,11 @@ export function modelsHandler(connection, bridge) {
         if(run.status==='running')bridge.resolveAgent?.(input.threadId)?.cancel({kind:'user'});
         return bridge.json(res,200,{ok:true,alreadyFinished:run.status!=='running'});
       }
+      if(req.method==='GET'&&url.pathname.startsWith('/browser-models/screenshot-result/')){
+        if(!/^[a-f0-9-]{36}$/i.test(action))throw Error('Invalid screenshot result identity.');
+        const screenshots=Object.values(bridge.sessions.sessions).flatMap(s=>s.activityScreenshots||[]).filter(image=>image.callId===action);
+        return bridge.json(res,200,{screenshots});
+      }
       if(req.method==='GET'&&url.pathname.startsWith('/browser-models/activity/')) {
         const after=Number(url.searchParams.get('after')||0);
         if(!Number.isSafeInteger(after)||after<0)throw new Error('Invalid activity cursor.');
@@ -74,9 +79,9 @@ export function modelsHandler(connection, bridge) {
         const sessionId=decodeURIComponent(action);
         const {activity,activityScreenshots,...saved}=bridge.sessions.get(sessionId)||{};
         const agent=bridge.resolveAgent?.(sessionId),route=agent?.session?.requestHeader?.()?.config;
-        return bridge.json(res, 200, {...saved,site:saved?.site||'chatgpt-web',phase:saved?.phase||'unpaired',files:bridge.files.list(sessionId),nativeSession:{loaded:!!agent,status:agent?.status||'unloaded',provider:route?.provider||null,model:route?.model||null}});
+        return bridge.json(res, 200, {...saved,screenshots:activityScreenshots||[],site:saved?.site||'chatgpt-web',phase:saved?.phase||'unpaired',files:bridge.files.list(sessionId),nativeSession:{loaded:!!agent,status:agent?.status||'unloaded',provider:route?.provider||null,model:route?.model||null}});
       }
-      if(req.method==='GET'&&url.pathname.startsWith('/browser-models/journal/'))return bridge.json(res,200,bridge.journal.list(decodeURIComponent(action)));
+      if(req.method==='GET'&&url.pathname.startsWith('/browser-models/journal/'))return bridge.json(res,200,await bridge.journal.listAsync(decodeURIComponent(action),{after:Number(url.searchParams.get('after')||0)}));
       if(req.method==='POST'&&url.pathname.startsWith('/browser-models/transfer/'))return bridge.json(res,200,bridge.fileAction(action,await bridge.body(req)));
       if (req.method === 'GET' && action === 'status') return bridge.json(res, 200, bridge.uiStatus());
       if (req.method !== 'POST' || !['open', 'connect', 'disconnect', 'new-chat', 'test', 'focus', 'two-way','health','refresh-provider','pair-provider'].includes(action)) {

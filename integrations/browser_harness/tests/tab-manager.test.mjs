@@ -18,6 +18,27 @@ function fixture(options = {}) {
     created: () => created, setProbe(value) { probe = value; } };
 }
 const command = { site: 'chatgpt-web', sessionId: 'session-a' };
+
+test('pending navigation from the homepage cannot erase a saved remote conversation URL',async()=>{
+ const f=fixture(),url='https://chatgpt.com/c/permanent-chat';
+ const first=await f.manager.acquire({...command,conversationUrl:url});
+ Object.assign(f.tabs.get(first.tab.id),{url:'https://chatgpt.com/',pendingUrl:url,status:'loading'});
+ const pending=await f.manager.acquire(command);
+ assert.equal(pending.binding.url,url);assert.equal(f.created(),1);
+ await f.manager.forget(first.tab.id);f.tabs.delete(first.tab.id);
+ const reopened=await new WebsiteTabManager(f.chrome).acquire(command);
+ assert.equal(reopened.tab.url,url);assert.notEqual(reopened.tab.id,first.tab.id);
+ assert.equal((await f.manager.acquire(command)).tab.id,reopened.tab.id);assert.equal(f.created(),2);
+});
+
+test('a new owned tab with a pending provider URL is reused while Chrome still reports about:blank',async()=>{
+ const f=fixture(),first=await f.manager.acquire(command);Object.assign(f.tabs.get(first.tab.id),{url:'about:blank',pendingUrl:'https://chatgpt.com/',status:'loading'});const again=await f.manager.acquire(command);assert.equal(again.tab.id,first.tab.id);assert.equal(again.tab.url,'about:blank');assert.equal(f.created(),1);assert.deepEqual(f.navigations,[]);
+ Object.assign(f.tabs.get(first.tab.id),{url:'https://chatgpt.com/',pendingUrl:undefined,status:'complete'});assert.equal((await f.manager.acquire(command)).tab.id,first.tab.id);
+});
+
+test('pending URLs never excuse a foreign destination or an unrelated saved conversation',async()=>{
+ for(const pendingUrl of ['https://example.org/','https://chatgpt.com/c/another-chat']){const f=fixture(),first=await f.manager.acquire(command);f.tabs.get(first.tab.id).url='https://chatgpt.com/c/saved-chat';await f.manager.complete(first.tab.id);Object.assign(f.tabs.get(first.tab.id),{url:'about:blank',pendingUrl,status:'loading'});await assert.rejects(f.manager.acquire(command),/navigated/);assert.equal(f.created(),1);}
+});
 test('ChatGPT local draft routes never become pinned history and promote to the final chat in the same tab',async()=>{
  const f=fixture(),initial=await f.manager.acquire(command);
  f.tabs.get(initial.tab.id).url='https://chatgpt.com/c/local-chatgpt%3Adraft-id';await f.manager.complete(initial.tab.id);

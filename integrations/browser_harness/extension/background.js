@@ -1,6 +1,7 @@
 import { WebsiteTabManager, waitForWebsiteTab,browserRead } from './tab-manager.js';
 import { DevelopmentUpdater } from './development-update.js';
 import { BrowserDownloadWatch } from './download-watch.js';
+import { websiteDelivery } from './delivery-lifecycle.js';
 const BASE = 'http://127.0.0.1:8766';
 const tabManager = new WebsiteTabManager(chrome);
 const running = new Map();
@@ -30,17 +31,17 @@ async function publishConnection(listeners, online) {
   let changed = false;
   for (const listener of listeners) {
     try {
-      const tab = await chrome.tabs.get(listener.tabId);
+      const tab = await browserRead(()=>chrome.tabs.get(listener.tabId));
       const url = new URL(tab.url);
       if (url.origin + url.pathname !== listener.url) continue;
-      await chrome.tabs.sendMessage(listener.tabId, { type: 'harness-listen', config: {
+      await browserRead(()=>chrome.tabs.sendMessage(listener.tabId, { type: 'harness-listen', config: {
         ...listener, online, status: online ? listener.status : 'Harness is offline — waiting to reconnect. Local tools cannot run.',
-      } });
+      } }));
       const previous = saved[listener.sessionId] || {};
       let notice = previous.notice || null;
       if (listener.enabled && (!online && notice !== 'offline' || online && notice === 'offline')) {
-        const result = await chrome.tabs.sendMessage(listener.tabId, { type: 'harness-connection-notice', url: listener.url, online });
-        if (result?.sent) notice = online ? null : 'offline';
+        const result = await browserRead(()=>chrome.tabs.sendMessage(listener.tabId, { type: 'harness-connection-notice', url: listener.url, online }));
+        if (result?.displayed || result?.sent) notice = online ? null : 'offline';
       }
       const next = { ...listener, notice };
       if (JSON.stringify(previous) !== JSON.stringify(next)) { saved[listener.sessionId] = next; changed = true; }
@@ -104,9 +105,7 @@ async function run(command) {
     // A lost/rejected start port is not proof that the page did not start.
     // Retain admission until a job-owned terminal event or backend cancellation;
     // never resend the command to resolve that uncertainty.
-    const startRequest=Promise.resolve().then(()=>chrome.tabs.sendMessage(tab.id,pageCommand)).catch(()=>finished);
-    let result = await Promise.race([finished,startRequest]);
-    if(result?.ok&&result.started)result=await finished;
+    const {result}=await websiteDelivery({start:()=>chrome.tabs.sendMessage(tab.id,pageCommand),finished,isActive:()=>running.has(command.id)});
     if (!result?.ok && running.has(command.id)) throw new Error(result?.error || 'Website connector stopped unexpectedly.');
     if (result?.ok && running.has(command.id)) await tabManager.complete(tab.id, command.prompt.length);
   } catch (error) {
@@ -173,7 +172,7 @@ async function poll() {
       if(action.type==='probe-site'&&Object.hasOwn(globalThis.FridayProviderCatalog,action.site)){
         void (async()=>{
           let pair,page,probeStatus='no-paired-tab';try{pair=await pairedFor(action);if(pair){if(typeof tabManager.lookup!=='function')await browserRead(()=>chrome.tabs.get(pair.tabId));page=await updater.probe(pair.tabId);probeStatus=page?'responded':'empty-response';}}catch(error){probeStatus=/no tab|invalid tab/i.test(error.message)?'missing-tab':/receiving end|connection/i.test(error.message)?'listener-missing':/unavailable|timeout|timed out/i.test(error.message)?'probe-timeout':'probe-failed';}
-          await request('/provider-health',{site:action.site,scopeSession:action.sessionId||null,probeStatus,page:page?{provider:page.provider,hasEditor:page.hasEditor,isGenerating:page.isGenerating}:undefined,notOpen:probeStatus==='no-paired-tab'||probeStatus==='missing-tab'});
+          await request('/provider-health',{site:action.site,scopeSession:action.sessionId||null,probeStatus,page:page?{provider:page.provider,hasEditor:page.hasEditor,isGenerating:page.isGenerating,dom:page.dom}:undefined,notOpen:probeStatus==='no-paired-tab'||probeStatus==='missing-tab'});
         })().catch(()=>{});
       }
       if(action.type==='focus')void tabManager.focus(action).catch(()=>{});

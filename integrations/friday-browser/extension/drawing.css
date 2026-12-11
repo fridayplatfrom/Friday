@@ -1,0 +1,24 @@
+.drawing-dialog{width:min(1040px,96vw);max-width:96vw;background:#202324;color:#edf1ee;border:1px solid #46514b;border-radius:18px;padding:18px}
+.drawing-dialog>header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.drawing-editor{display:flex;flex-direction:column;gap:12px;max-height:82vh}
+.drawing-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.drawing-toolbar button,.drawing-library button{font:inherit;padding:7px 10px;border:1px solid #48504c;border-radius:9px;background:#292e2b;color:#e3ebe6;cursor:pointer}
+.drawing-toolbar button[aria-pressed=true]{background:#a9dec3;color:#173427;border-color:#a9dec3}
+.drawing-toolbar input{font:inherit;min-width:0;border:1px solid #46514b;border-radius:8px;background:#181c1a;color:#e3ebe6;padding:7px}
+.drawing-toolbar input[type=color]{width:36px;height:34px;padding:3px}.drawing-toolbar input[type=range]{width:75px}
+.drawing-styles{padding-bottom:8px;border-bottom:1px solid #35423a}
+.drawing-styles select,.drawing-library select{font:inherit;font-size:12px;width:auto;max-width:100%;margin:0;padding:6px 25px 6px 8px;border:1px solid #46514b;border-radius:8px;background:#181c1a;color:#e3ebe6}
+.drawing-styles label{font-size:12px;color:#b9c6be}
+.drawing-styles input[type=number]{width:66px;margin-inline-start:4px}
+.drawing-styles label[hidden],.drawing-styles select[hidden],.drawing-styles button[hidden]{display:none!important}
+.drawing-stage{overflow:auto;background:#151917;border-radius:12px;min-height:160px;display:grid;place-items:center;padding:12px}
+.drawing-stage canvas{display:block;width:auto;max-width:100%;height:auto;max-height:54vh;cursor:crosshair;background:#202324}
+.drawing-status{font-size:12px;color:#a9dec3;min-height:18px}.drawing-toolbar small{font-size:11px;color:#a4afa8}
+.drawing-library{display:flex;flex-direction:column;gap:16px;min-width:min(380px,75vw)}.drawing-library-item{display:flex;align-items:center;gap:12px}.drawing-library-item img{width:84px;height:60px;object-fit:contain;background:#151917;border-radius:8px}.drawing-library-item strong{flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px}
+.drawing-library-item img.thumbnail-unavailable{border:1px dashed var(--line)}
+.drawing-library button.drawing-thumbnail{padding:0;flex:none;overflow:hidden;background:#151917}.drawing-thumbnail img{display:block}.drawing-library button.drawing-thumbnail:hover{border-color:var(--accent)}
+.drawing-library button.drawing-favorite{padding:4px 7px;font-size:17px;line-height:1.2}.drawing-library button.drawing-favorite[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+.drawing-item-actions{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:400px){.drawing-library-item{flex-wrap:wrap;gap:8px}.drawing-item-actions{flex-basis:100%}}
+.drawing-filter input{flex:1 1 145px}.drawing-filter-summary{margin:-8px 0 0;color:var(--muted);font-size:12px}
+@media(max-width:520px){.drawing-dialog{padding:12px}.drawing-toolbar button{padding:6px 8px;font-size:12px}.drawing-stage{padding:0}.drawing-toolbar input[aria-label="Drawing title"]{width:100%}}

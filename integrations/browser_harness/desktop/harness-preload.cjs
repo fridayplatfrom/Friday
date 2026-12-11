@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('fridayDesktopWorkspace',{
  onTaskBrowser:callback=>{const listener=(_event,input)=>callback(input);ipcRenderer.on('friday-task-browser',listener);return()=>ipcRenderer.removeListener('friday-task-browser',listener);},
  taskBrowserResult:(nonce,result)=>ipcRenderer.send('friday-task-browser-result',{nonce,...result}),
  selectSession:id=>ipcRenderer.send('friday-native-session',id),
+ confirmSession:id=>ipcRenderer.invoke('friday-native-session-ready',id),
  dock:input=>ipcRenderer.send('friday-native-dock',input),
  revealProvider:(site,sessionId)=>ipcRenderer.send('friday-reveal-provider',{site,sessionId}),
  onFocus:callback=>{const listener=(_event,input)=>callback(input);ipcRenderer.on('friday-native-focus',listener);return()=>ipcRenderer.removeListener('friday-native-focus',listener);}

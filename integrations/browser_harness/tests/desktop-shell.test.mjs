@@ -1,18 +1,36 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';import{readFileSync}from'node:fs';
 import {dockBounds} from '../desktop/dock.mjs';
+import * as browserSessionReady from '../browser-session-ready.mjs';
+import {PROVIDERS} from '../providers.mjs';
 const sessionId='session-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
 function plugin(){
- const registrations=[],types=[],closers=new Map(),tabs=[],calls=[],events=[];let taskHandler;const taskResults=[];
+ const registrations=[],types=[],closers=new Map(),tabs=[],calls=[],events=[],confirmed=[];let taskHandler,selected=sessionId;const taskResults=[];
  const React={createElement:(type,props,...children)=>({type,props:props||{},children}),useState:()=>[false,()=>{}],useEffect:()=>{}};
  let exported;
- vm.runInNewContext(readFileSync(new URL('../client.js',import.meta.url),'utf8'),{Event:class{constructor(type){this.type=type;}},document:{querySelectorAll:()=>[{dataset:{sidebarRightTab:'task-selected'},querySelector:()=>({}),querySelectorAll:()=>[]}]},window:{dispatchEvent:event=>events.push(event.type),fridayDesktopWorkspace:{setup:()=>{},onTaskBrowser:fn=>{taskHandler=fn;return()=>{};},taskBrowserResult:(nonce,result)=>taskResults.push({nonce,...result})},__ModuleLoader__:{load:module=>{exported=module.factory(name=>name==='react'?React:{Button:'button'});}}}});
+ // Load the real readiness module through the fixture instead of a browser URL.
+ const client=readFileSync(new URL('../client.js',import.meta.url),'utf8').replace("await import('/browser-models/browser-session-ready.mjs')",'browserSessionReady');
+ vm.runInNewContext(client,{browserSessionReady,Event:class{constructor(type){this.type=type;}},setTimeout,document:{querySelectorAll:()=>[{dataset:{sidebarRightTab:'task-selected'},querySelector:()=>({}),querySelectorAll:()=>[]}]},window:{dispatchEvent:event=>events.push(event.type),fridayDesktopWorkspace:{setup:()=>{},confirmSession:async id=>{confirmed.push(id);return {sessionId:id};},onTaskBrowser:fn=>{taskHandler=fn;return()=>{};},taskBrowserResult:(nonce,result)=>taskResults.push({nonce,...result})},__ModuleLoader__:{load:module=>{exported=module.factory(name=>name==='react'?React:{Button:'button'});}}}});
  const slots={inject:(_name,fn)=>fn(),register:(definition,Body)=>{registrations.push({definition,Body});return()=>{};}};
- const sidebarRight={commandTarget:()=>({tabId:'task-selected'}),openTabs:{getSnapshot:()=>tabs},focus:id=>calls.push(['focus',id]),openTab:kind=>{calls.push(['open',kind]);tabs.push({sessionId,kind,tabId:'native-one'});},registerCloseHandler:(kind,fn)=>{closers.set(kind,fn);return()=>{};}};
+ const sidebarRight={commandTarget:()=>({sessionId:selected,tabId:'task-selected'}),openTabs:{getSnapshot:()=>tabs},focus:id=>calls.push(['focus',id]),openTab:kind=>{calls.push(['open',kind]);tabs.push({sessionId:selected,kind,tabId:'native-one-'+tabs.length});},registerCloseHandler:(kind,fn)=>{closers.set(kind,fn);return()=>{};}};
  exported.apply({slots,effect:()=>{},inject:(names,fn)=>{if(names.includes('sidebarRight'))fn({slots,sidebarRight,sidebarRightTabs:{register:type=>{types.push(type);return()=>{};}},effect:fn=>fn()});}});
  const Header=registrations.find(r=>r.definition.id==='friday-connection-activity').Body;
  const tree=Header({sessionId});const launcher=registrations.find(r=>r.definition.id==='friday-models').Body({wide:false});
- return {registrations,types,closers,tabs,calls,header:tree,launcher,events,taskHandler,taskResults};
+ return {registrations,types,closers,tabs,calls,header:tree,launcher,events,taskHandler,taskResults,confirmed,select:id=>{selected=id;}};
 }
+
+test('readiness confirms the actual new session without opening or focusing any tab',async()=>{
+ const f=plugin();await f.taskHandler({sessionId,nonce:'ready',action:'ready'});
+ assert.deepEqual(f.confirmed,[sessionId]);assert.deepEqual(f.calls,[]);assert.equal(f.taskResults[0].ok,true);
+});
+test('native request for another conversation fails before opening any tabs',async()=>{
+ const f=plugin();f.select('session-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb');
+ await f.taskHandler({sessionId,nonce:'wrong',action:'open',fresh:true});
+ assert.deepEqual(f.confirmed,[]);assert.deepEqual(f.calls,[]);assert.equal(f.taskResults[0].ok,false);
+});
+test('two new tab requests stay in the selected session and are not replayed',async()=>{
+ const f=plugin();await f.taskHandler({sessionId,nonce:'first',action:'open',fresh:true});await f.taskHandler({sessionId,nonce:'second',action:'open',fresh:true});
+ assert.deepEqual(f.calls,[['open','browser'],['open','browser']]);assert.equal(f.tabs.length,2);assert.ok(f.tabs.every(tab=>tab.sessionId===sessionId));assert.ok(f.taskResults.every(result=>result.ok));
+});
 test('agent reconnect resumes the native selected task tab rather than an older browser tab',async()=>{
  const f=plugin();f.tabs.push({sessionId,kind:'browser',tabId:'older-task'},{sessionId,kind:'browser',tabId:'task-selected'});
  await f.taskHandler({sessionId,nonce:'reconnect',action:'open',fresh:false});assert.deepEqual(f.calls,[['focus','task-selected']]);assert.equal(f.taskResults[0].ok,true);assert.equal(f.tabs.length,2);
@@ -26,7 +44,7 @@ test('Models moves to the native sidebar footer without duplicate settings or he
  assert.equal(f.registrations.some(r=>r.definition.name==='conversation.composer.dock'),false);
 });
 test('provider close protection leaves native Browser and file handlers alone',()=>{
- const f=plugin();assert.equal(f.types.length,4);
+ const f=plugin();assert.equal(f.types.length,Object.keys(PROVIDERS).length);
  for(const type of f.types){assert.equal(type.keepMounted,true);assert.throws(()=>f.closers.get(type.kind)(),/protected/);}
  assert.equal(f.closers.has('browser'),false);assert.equal(f.closers.has('documentpreview'),false);
 });

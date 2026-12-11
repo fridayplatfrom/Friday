@@ -2,10 +2,33 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import {webcrypto,createHash} from 'node:crypto';
 import {PROVIDERS} from '../providers.mjs';
 
 const script = readFileSync(new URL('../extension/provider-catalog.js', import.meta.url), 'utf8')+'\n'+readFileSync(new URL('../extension/content.js', import.meta.url), 'utf8');
 const standaloneScript=readFileSync(new URL('../extension/content.js',import.meta.url),'utf8');
+
+test('a busy website is observed passively before one submission, with cancellation and timeout never sending',async()=>{
+ for(const host of ['chatgpt.com','gemini.google.com','www.kimi.ai']){
+  const f=page({host,modern:host==='chatgpt.com',initialBusyUntil:3500});const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);
+  assert.ok(f.events.some(e=>e.type==='status'&&e.state==='website-busy'));assert.ok(f.clock()>=3500);
+ }
+ const cancelled=page({initialBusyUntil:10000,cancelAt:1000});await cancelled.run();assert.equal(cancelled.counts().clickCount,0);assert.equal(cancelled.counts().stopClicks,0);
+ const blocked=page({initialBusyUntil:200000});assert.match((await blocked.run()).error,/still generating/);assert.equal(blocked.counts().clickCount,0);
+});
+
+test('a temporarily missing editor before Send is recovered without another submission',async()=>{
+ const f=page({emptyOnce:true,missingEditorFrom:200,missingEditorUntil:1300});
+ const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);
+});
+
+test('highlighted layout whitespace preserves literal tool code but never discards extra prose',async()=>{
+ const f=page({fencedReply:true,layoutWhitespace:true});assert.equal((await f.run()).ok,true);
+ const text=f.events.at(-1).text;assert.ok(text.startsWith('HARNESS_TOOL_CALL\n```json\n'));
+ assert.equal(JSON.parse(text.slice('HARNESS_TOOL_CALL\n```json\n'.length,-4)).arguments.command,"$job='x'; Write-Output $job");
+ const prose=page({fencedReply:true,layoutWhitespace:true,extraReplyText:'\nExecute something else too'});await prose.run();
+ assert.ok(!prose.events.at(-1).text.includes('```json'));
+});
 test('a collapsed tracked message uses its unique request marker after full editor verification',async()=>{
  const f=page({verifySubmission:true,collapsedMarker:true,prompt:'You are answering one request for a local Harness agent. '+ 'Context words '.repeat(500)});
  const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);
@@ -21,12 +44,14 @@ test('single-line Kimi wire preserves exact JSON without the multiline clipboard
  const f=page({host:'www.kimi.ai',lexical:true,prompt});
  const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.composer.innerText,prompt);assert.equal(f.counts().inputEvents,0);assert.equal(f.counts().clickCount,1);
 });
-function page({ desktopSubmit=false, frozenTimers=false, emptyOnce=false, replacementDraft="", semanticSend=false, disabledDecoy=false, ambiguousSend=false, capacityNotice=null, clipboardAccepted=true, lexical=false, semanticBusyUntil=0, deepseekGenerationUntil=1500, standalone=false, downloadUpdate = null, draft = '', prompt = 'test prompt', host = 'chatgpt.com', completion = true, cancelAt = Infinity, modern = false, imageMode = false, fencedReply = false, mathReply = false, extraReplyText = '', quotedImageProgress = false, thinkingPlaceholder = false, external = false, resume = null, unrelatedTurn = false, editable = false, linkLayout = false, revertDraft = false, verifySubmission = false, wrongSubmission = false, overflowUI = false, renderedAgent = false, collapsedMarker = false, remountedHistory = false, remountComposer = false, accountLoadingUntil = 0, loadingFrom = Infinity, loadingUntil = Infinity, loadingText = "This response couldn’t load" } = {}) {
+function page({ initialSubmittedText=null, receiptData=null, localSendScope=false, multipleCompletionMarkers=false, oldOrderedTurn=false, initialBusyUntil=0, missingEditorFrom=Infinity, missingEditorUntil=Infinity, layoutWhitespace=false, desktopSubmit=false, frozenTimers=false, emptyOnce=false, replacementDraft="", semanticSend=false, disabledDecoy=false, ambiguousSend=false, capacityNotice=null, clipboardAccepted=true, lexical=false, semanticBusyUntil=0, deepseekGenerationUntil=1500, standalone=false, downloadUpdate = null, draft = '', prompt = 'test prompt', host = 'chatgpt.com', completion = true, cancelAt = Infinity, modern = false, imageMode = false, fencedReply = false, mathReply = false, extraReplyText = '', quotedImageProgress = false, thinkingPlaceholder = false, external = false, resume = null, unrelatedTurn = false, editable = false, linkLayout = false, revertDraft = false, verifySubmission = false, wrongSubmission = false, overflowUI = false, renderedAgent = false, collapsedMarker = false, remountedHistory = false, remountComposer = false, accountLoadingUntil = 0, loadingFrom = Infinity, loadingUntil = Infinity, loadingText = "This response couldn’t load" } = {}) {
   const deepseek=host==='chat.deepseek.com';
   const site=Object.keys(PROVIDERS).find(id=>PROVIDERS[id].selectors.hosts.includes(host))||'chatgpt-web';
   const contract=PROVIDERS[site].selectors,ordered=contract.correlation==='ordered-user-message';
   let listener; let now = 0; let submitted = !!external||!!resume; let clickCount = 0; let inputEvents = 0;let stopClicks=0;
   let downloadReady=false; let downloadCalls=0; let emptied=false;
+  const historicUser={innerText:prompt,querySelectorAll:()=>[],compareDocumentPosition:()=>4};
+  const receiptStore=new Map(Object.entries(receiptData||{}).map(([key,value])=>['harness-job:'+key,JSON.stringify(value)]));
   const events = []; const visible = { getClientRects: () => [1], getAttribute: () => null, focus() {} };
   class Textarea {
     constructor() { this._value = draft; Object.assign(this, visible); }
@@ -36,16 +61,17 @@ function page({ desktopSubmit=false, frozenTimers=false, emptyOnce=false, replac
   }
   const composer = editable||lexical ? {...visible,innerText:draft} : new Textarea();
   if(lexical){composer.getAttribute=name=>name==='data-lexical-editor'?'true':null;composer.dispatchEvent=event=>{if(event.type==='paste'&&clipboardAccepted){inputEvents++;composer.innerText=event.clipboardData.getData('text/plain');return false;}return true;};}
-  let submittedText=resume?prompt:'';
+  let submittedText=initialSubmittedText??(resume?prompt:'');
   const send = { ...visible, click() { submittedText=composer.value||composer.innerText;submitted = true; clickCount++; if(deepseek)composer.value=''; } };
+  if(localSendScope)composer.parentElement={querySelectorAll:selector=>contract.send.includes(selector)?[send]:[],parentElement:null};
   if(emptyOnce)Object.defineProperty(send,'disabled',{get:()=>now<600});
   if(deepseek)Object.defineProperty(send,'disabled',{get:()=>submitted?now>=deepseekGenerationUntil:!composer.value.trim()});
   const replacement = new Textarea();
   if(remountComposer)Object.defineProperty(send,'disabled',{get:()=>now<400});
   const stop = { ...visible, click() { stopClicks++;submitted = false; } };
   const literalTool=JSON.stringify({name:'pwsh',arguments:{command:"$job='x'; Write-Output $job"}});
-  const response = { ...visible,querySelector:selector=>mathReply&&selector.includes('data-math-source')?{}:null,querySelectorAll:selector=>contract.completionMarker?.includes(selector)?now>=semanticBusyUntil&&completion?[visible]:[]:fencedReply&&selector===(deepseek?'pre':'pre code')?[{textContent:literalTool}]:[], get innerText() { if(downloadReady)return downloadUpdate; return mathReply?'HARNESS_TOOL_CALL\n{"name":"pwsh","arguments":{"command":"corrupted but valid JSON"}}':fencedReply?'HARNESS_TOOL_CALL\n'+(deepseek?'json\nCopy\nDownload\n':host.includes('kimi.')?'JSON\nCopy\n':'JSON\n\n')+literalTool+extraReplyText:thinkingPlaceholder && now < 2000 ? 'Thinking' : now >= loadingFrom && now < loadingUntil ? loadingText : imageMode ? '' : now < 1000 ? 'Hello' : 'Hello world'; },
-    closest(selector) { if(ordered&&selector===contract.responseContainer)return {querySelectorAll:()=>completion&&now>=1500?[visible]:[]}; if(deepseek&&selector==='.ds-message')return {parentElement:{querySelectorAll:()=>completion&&now>=1500?[visible]:[]}}; if((external||resume||verifySubmission) && selector==='[data-turn-key]') return {getAttribute:()=>verifySubmission?'submitted-turn':'native-turn'}; return modern && selector.includes('data-talvt-turn-state') && completion && now >= 1500 ? {} : null; } };
+  const response = { ...visible,querySelector:selector=>mathReply&&selector.includes('data-math-source')?{}:null,querySelectorAll:selector=>contract.completionMarker?.includes(selector)?now>=semanticBusyUntil&&completion?[visible]:[]:fencedReply&&selector===(deepseek?'pre':'code')?[{textContent:literalTool}]:[], get innerText() { if(downloadReady)return downloadUpdate; return mathReply?'HARNESS_TOOL_CALL\n{"name":"pwsh","arguments":{"command":"corrupted but valid JSON"}}':fencedReply?'HARNESS_TOOL_CALL\n'+(deepseek?'json\nCopy\nDownload\n':host.includes('kimi.')?'JSON\nCopy\n':'JSON\n\n')+(layoutWhitespace?literalTool.replaceAll(',', ',\n'):literalTool)+extraReplyText:thinkingPlaceholder && now < 2000 ? 'Thinking' : now >= loadingFrom && now < loadingUntil ? loadingText : imageMode ? '' : now < 1000 ? 'Hello' : 'Hello world'; },
+    closest(selector) { if(ordered&&selector===contract.responseContainer)return {querySelectorAll:()=>completion&&now>=1500?(multipleCompletionMarkers?[visible,{...visible}]:[visible]):[]}; if(deepseek&&selector==='.ds-message')return {parentElement:{querySelectorAll:()=>completion&&now>=1500?(multipleCompletionMarkers?[visible,{...visible}]:[visible]):[]}}; if((external||resume||verifySubmission) && selector==='[data-turn-key]') return {getAttribute:()=>verifySubmission?'submitted-turn':'native-turn'}; return modern && selector.includes('data-talvt-turn-state') && completion && now >= 1500 ? {} : null; } };
   const turn = { ...visible, get innerText() { return now < 1000 ? 'Making the first draft 27%' : now < 2000 ? 'Sketching it out 38%' : now < 2500 ? 'One last tweak 96%' : ''; },
     getAttribute: () => now < 2500 ? 'streaming' : 'complete', querySelector: () => null };
   const image = { ...visible, src: 'blob:https://chatgpt.com/generated', alt: 'Generated image 1',
@@ -53,6 +79,9 @@ function page({ desktopSubmit=false, frozenTimers=false, emptyOnce=false, replac
   const quotedTurn={...visible,innerText:'User source code: Creating image 65%\nHello world',getAttribute:()=>now>=1500?'complete':'streaming',
     querySelector(selector){if(selector.includes('assistant-message'))return response;if(selector.includes('data-user-message-bubble'))return {innerText:'Creating image 65%'};return null;}};
   const document = { querySelectorAll(selector) {
+    if(host==='gemini.google.com'&&selector==='span,p,div'&&capacityNotice&&(submitted||capacityNotice.beforeSend))return [{...visible,innerText:capacityNotice.text,closest:()=>capacityNotice.quoted?{}:null,getClientRects:()=>capacityNotice.hidden?[]:[1]}];
+    if(contract.composer.includes(selector)&&now>=missingEditorFrom&&now<missingEditorUntil)return [];
+    if(contract.stop.includes(selector)&&now<initialBusyUntil)return [stop];
     if(capacityNotice && submitted && contract.errorNotices?.some(item=>selector.includes(item)))return [{...visible,innerText:capacityNotice}];
     if(ordered){
       if(contract.busy?.includes(selector))return submitted&&now<semanticBusyUntil?[contract.stop.includes(selector)?stop:visible]:[];
@@ -60,6 +89,7 @@ function page({ desktopSubmit=false, frozenTimers=false, emptyOnce=false, replac
       if(contract.send.includes(selector))return [send];
       if(!deepseek&&contract.stop.includes(selector))return submitted&&(!completion||now<1500)?[stop]:[];
       if(selector===contract.responses[0])return submitted?[response]:[];
+      if(selector===contract.users.join(',')&&oldOrderedTurn)return [historicUser];
       if(selector===contract.users.join(','))return submitted?[{innerText:wrongSubmission?'wrong turn':submittedText,querySelectorAll:()=>contract.userText?[{innerText:wrongSubmission?'wrong turn':submittedText}]:[],compareDocumentPosition:node=>node===response?4:0}]:[];
     }
     if(selector==='button[aria-label="Open profile menu"][disabled]')return now<accountLoadingUntil?[visible]:[];
@@ -78,9 +108,29 @@ function page({ desktopSubmit=false, frozenTimers=false, emptyOnce=false, replac
   },createRange(){return {selectNodeContents(){}};},execCommand(command,_show,text){composer.innerText=lexical?(command==='insertHTML'?text.replace(/^<span style="white-space:pre-wrap">|<\/span>$/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&'):text.replace(/\n/g,'')):text;
     if(linkLayout){const [before,after]=text.split('https://example.test/schema');composer.innerText=before+'\nhttps://example.test/schema\n'+after;
       Object.assign(composer,{nodeType:1,nodeName:'DIV',childNodes:[{nodeType:1,nodeName:'P',childNodes:[{nodeType:3,nodeValue:before},{nodeType:1,nodeName:'A',childNodes:[{nodeType:3,nodeValue:'https://example.test/schema'}]},{nodeType:3,nodeValue:after}]}]});}
+    if(linkLayout==='icon'){
+      const [before,after]=text.split('https://example.test/schema');
+      const decoration={nodeType:1,nodeName:'SPAN',getAttribute:name=>name==='aria-hidden'?'true':null,childNodes:[{nodeType:1,nodeName:'svg',childNodes:[{nodeType:1,nodeName:'style',childNodes:[{nodeType:3,nodeValue:'@media screen { .url-icon { display: inline; } }'}]}]},{nodeType:3,nodeValue:'Open URL'}]};
+      composer.childNodes=[{nodeType:1,nodeName:'P',childNodes:[{nodeType:3,nodeValue:before},decoration,{nodeType:3,nodeValue:'https://example.test/schema'},{nodeType:3,nodeValue:after}]}];
+    }
     return true;} };
+  if(localSendScope==='body'){document.body={querySelectorAll:selector=>document.querySelectorAll(selector)};composer.parentElement=document.body;send.parentElement=document.body;}
+  if(linkLayout==='icon'&&draft)document.execCommand('insertText',false,draft);
+  if(String(localSendScope).startsWith('form-')){
+    const form={querySelectorAll:()=>[],elements:[]};composer.closest=selector=>selector==='form'?form:null;
+    Object.assign(send,{form,tagName:'BUTTON',type:'submit',matches:selector=>localSendScope!=='form-semantic'&&contract.send.includes(selector)});
+    form.elements=[send];
+    if(localSendScope==='form-disabled'){send.disabled=true;form.elements.push({...visible,form,tagName:'BUTTON',type:'submit',matches:()=>false,click(){throw Error('Wrong alternative submit');}});}
+    if(localSendScope==='form-ambiguous')form.elements.push({...send,click(){throw Error('Ambiguous alternative Send');}});
+    if(localSendScope==='form-foreign')send.form={};
+    if(['form-portal','form-portal-multiple','form-portal-foreign'].includes(localSendScope)){
+      form.elements=[];send.form=localSendScope==='form-portal-foreign'?{}:null;
+      form.parentElement={querySelectorAll:selector=>contract.composer.includes(selector)?(localSendScope==='form-portal-multiple'?[composer,{...composer}]:[composer]):contract.send.includes(selector)?[send]:[],parentElement:null};
+    }
+  }
   vm.runInNewContext(standalone?standaloneScript:script, { FridayDesktopSubmit:desktopSubmit?async()=>{if(desktopSubmit==='reject')throw Error('Submission uncertain');send.click();}:undefined, HarnessFiles:downloadUpdate?{async collectDownloads(){downloadReady=true;downloadCalls++;return [{id:'fixture-file'}];}}:undefined, HarnessTwoWay: external ? { take: () => external === 'missing' ? null : { turnKey: 'native-turn', baseline: new Set(), baselineImages: new Set(), baselineTurns: new Set() }, forget() {} } : undefined, document, location: { hostname: host, origin: 'https://'+host, pathname: '/c/test' }, HTMLTextAreaElement: Textarea,
-    sessionStorage:resume||verifySubmission?{getItem:key=>resume&&key==='harness-job:job'?JSON.stringify(resume):null,setItem() {}}:undefined,
+    crypto:receiptData?webcrypto:undefined,TextEncoder,Uint8Array,
+    sessionStorage:resume||verifySubmission||receiptData?{getItem:key=>receiptStore.get(key)||(resume&&key==='harness-job:job'?JSON.stringify(resume):null),setItem(key,value) {if(receiptData)receiptStore.set(key,value);}}:undefined,
     window:{getSelection:()=>({removeAllRanges(){},addRange(){}})},
     DataTransfer:class{constructor(){this.data={};}setData(type,value){this.data[type]=value;}getData(type){return this.data[type];}},ClipboardEvent:class{constructor(type,props){this.type=type;Object.assign(this,props);}},HTMLInputElement: class {}, getComputedStyle: () => ({ visibility: 'visible' }), Event: class {},
     URL, fetch: async () => ({ ok: true, blob: async () => ({ size: 68, type: 'image/png' }) }),
@@ -95,8 +145,8 @@ function page({ desktopSubmit=false, frozenTimers=false, emptyOnce=false, replac
     }, chrome: { runtime: { onMessage: { addListener(fn) { listener = fn; } },
       async sendMessage(message) { events.push(message.event); return { ok: true }; } } },
   });
-  const run = (purpose=thinkingPlaceholder&&imageMode?'image':undefined,streamEvents=false) => new Promise(resolve => listener({ type: 'harness-run',streamEvents, resume:!!resume, site, purpose, id: 'job', prompt: external ? '' : prompt, externalMessageId: external ? 'from-website' : undefined, timeoutMs: 6000 }, {}, resolve));
-  return { cancel:()=>listener({type:'harness-cancel',id:'job'},{},()=>{}), pulse: (id='job',ms=1200)=>{now+=ms;let result;listener({type:'harness-pulse',id},{},value=>{result=value;});return result;}, run, downloadCounts:()=>downloadCalls, notice: online => new Promise(resolve => listener({type:'harness-connection-notice',online,url:'https://chatgpt.com/c/test'}, {}, resolve)), events, composer, clock: () => now, counts: () => ({ clickCount, inputEvents,stopClicks }) };
+  const run = (purpose=thinkingPlaceholder&&imageMode?'image':undefined,streamEvents=false,extra={}) => new Promise(resolve => listener({ type: 'harness-run',streamEvents, resume:!!resume, site, purpose, id: 'job', prompt: external ? '' : prompt, externalMessageId: external ? 'from-website' : undefined, timeoutMs: 6000,...extra }, {}, resolve));
+  return { probeDraft:()=>new Promise(resolve=>listener({type:'harness-draft-status'},{},resolve)), cancel:()=>listener({type:'harness-cancel',id:'job'},{},()=>{}), pulse: (id='job',ms=1200)=>{now+=ms;let result;listener({type:'harness-pulse',id},{},value=>{result=value;});return result;}, run, downloadCounts:()=>downloadCalls, notice: online => new Promise(resolve => listener({type:'harness-connection-notice',online,url:'https://chatgpt.com/c/test'}, {}, resolve)), events, composer, clock: () => now, counts: () => ({ clickCount, inputEvents,stopClicks }) };
 }
 
 test('content connector submits through editor input, mirrors deltas and confirms stop transition', async () => {
@@ -105,6 +155,12 @@ test('content connector submits through editor input, mirrors deltas and confirm
   assert.ok(fixture.counts().inputEvents > 0);
   assert.deepEqual(fixture.events.map(event => event.type), ['snapshot', 'snapshot', 'done']);
   assert.equal(fixture.events.at(-1).text, 'Hello world');
+});
+
+for(const id of ['claude-web','grok-web','qwen-web','mistral-web','zai-web','minimax-web','meta-web','copilot-web','perplexity-web'])test(id+': DOM contract fixture sends once and collects only its correlated full reply',async()=>{
+ const host=PROVIDERS[id].selectors.hosts[0],f=page({host});const got=await f.run();assert.equal(got.ok,true,got.error);assert.equal(f.counts().clickCount,1);assert.equal(f.events.at(-1).text,'Hello world');
+ const wrong=page({host,wrongSubmission:true});const rejected=await wrong.run();assert.equal(rejected.ok,false);assert.equal(wrong.counts().clickCount,1);
+ const stopped=page({host,cancelAt:1000});await stopped.run();assert.ok(stopped.counts().clickCount<=1);
 });
 test('desktop submission hook sends once and never falls back after an uncertain host rejection',async()=>{
  const good=page({desktopSubmit:true});assert.equal((await good.run()).ok,true);assert.equal(good.counts().clickCount,1);
@@ -156,6 +212,58 @@ test('ambiguous enabled send controls never cause a guessed or repeated submissi
  const f=page({modern:true,editable:true,semanticSend:true,ambiguousSend:true});
  assert.match((await f.run()).error,/Multiple enabled send controls/);assert.equal(f.counts().clickCount,0);
 });
+
+test('the current composer Send is isolated from unrelated enabled send controls',async()=>{
+ const f=page({modern:true,editable:true,semanticSend:true,ambiguousSend:true,localSendScope:true});const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);assert.equal(f.events.at(-1).text,'Hello world');
+});
+
+test('a direct-body editor uses only its sibling Send and ignores nested foreign controls',async()=>{
+ const f=page({modern:true,editable:true,semanticSend:true,ambiguousSend:true,localSendScope:'body'});const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);assert.equal(f.events.at(-1).text,'Hello world');
+});
+
+test('a Send button associated with the editor form works even outside the form subtree',async()=>{
+ const f=page({verifySubmission:true,localSendScope:'form-associated'});const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);assert.equal(f.events.at(-1).text,'Hello world');
+});
+test('ChatGPT can use its unique native form submit without relying on English labels or test IDs',async()=>{
+ const f=page({verifySubmission:true,localSendScope:'form-semantic'});const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);
+});
+test('ChatGPT sibling toolbar Send is resolved only beside one unique composer and never across foreign forms',async()=>{
+ const f=page({verifySubmission:true,localSendScope:'form-portal'});assert.equal((await f.run()).ok,true);assert.equal(f.counts().clickCount,1);
+ for(const scope of ['form-portal-multiple','form-portal-foreign']){const blocked=page({verifySubmission:true,localSendScope:scope});assert.equal((await blocked.run()).ok,false);assert.equal(blocked.counts().clickCount,0);}
+});
+test('a disabled known Send cannot fall through to another submit; foreign and ambiguous controls never send',async()=>{
+ for(const scope of ['form-disabled','form-foreign','form-ambiguous']){const f=page({verifySubmission:true,localSendScope:scope});const result=await f.run();assert.equal(result.ok,false);assert.equal(f.counts().clickCount,0);}
+ const other=page({host:'chat.deepseek.com',localSendScope:'form-semantic'});assert.equal((await other.run()).ok,false);assert.equal(other.counts().clickCount,0);
+});
+
+test('multiple completion affordances are observations, not ambiguous Send actions',async()=>{
+ const f=page({host:'chat.deepseek.com',verifySubmission:true,multipleCompletionMarkers:true});const result=await f.run();assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);assert.equal(f.events.at(-1).type,'done');
+});
+
+test('inline URL icon SVG styles cannot contaminate the editor or the hash of Friday’s unsent draft',async()=>{
+ const id='11111111-1111-4111-8111-111111111111',draft='HARNESS_REQUEST_ID '+id+'\n\nYou are answering one request for a local Harness agent. '+ 'Read only. '.repeat(70)+'{"url":"https://example.test/schema"}',fingerprint=createHash('sha256').update(draft.replace(/\s+/g,' ').trim()).digest('hex');
+ const f=page({verifySubmission:true,editable:true,linkLayout:'icon',draft,receiptData:{[id]:{state:'draft',url:'https://chatgpt.com/c/test'}},prompt:draft.slice(draft.indexOf('\n\n')+2)});
+ const proof=await f.probeDraft();assert.equal(proof.fingerprint,fingerprint);assert.equal(proof.unchanged,true);assert.equal(proof.state,'draft');
+ const result=await f.run('task',false,{id:'22222222-2222-4222-8222-222222222222',replaceDraft:{id,fingerprint}});assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);
+ const edited=page({verifySubmission:true,editable:true,linkLayout:'icon',draft:draft.replace('/schema','/schema?edited=yes'),receiptData:{[id]:{state:'draft',url:'https://chatgpt.com/c/test'}}});const before=edited.composer.innerText;
+ assert.notEqual((await edited.probeDraft()).fingerprint,fingerprint);assert.equal((await edited.run('task',false,{replaceDraft:{id,fingerprint}})).ok,false);assert.equal(edited.counts().clickCount,0);assert.equal(edited.composer.innerText,before);
+});
+
+test('a proven unsent connector draft can be replaced once without replaying the old request',async()=>{
+ const oldId='11111111-1111-4111-8111-111111111111',id='22222222-2222-4222-8222-222222222222',draft='HARNESS_REQUEST_ID '+oldId+'\n\nPrevious connector payload',fingerprint=createHash('sha256').update(draft.replace(/\s+/g,' ').trim()).digest('hex');
+ const f=page({verifySubmission:true,draft,prompt:'You are answering one request for a local Harness agent. Read only.',receiptData:{[oldId]:{state:'draft',url:'https://chatgpt.com/c/test'}}});const proof=await f.probeDraft();assert.equal(proof.fingerprint,fingerprint);assert.equal(proof.state,'draft');assert.equal(proof.unchanged,true);assert.equal((await f.run('task',false,{id,replaceDraft:{id:oldId,fingerprint}})).ok,true);assert.equal(f.counts().clickCount,1);assert.ok(f.composer.value.startsWith('HARNESS_REQUEST_ID '+id));
+});
+
+test('draft recovery rejects human edits, submitted/uncertain states and another chat before input',async()=>{
+ const oldId='11111111-1111-4111-8111-111111111111',draft='HARNESS_REQUEST_ID '+oldId+'\n\nSaved connector draft',fingerprint=createHash('sha256').update(draft.replace(/\s+/g,' ').trim()).digest('hex');
+ for(const variant of ['human','submitting','submitted','unknown','other-chat']){const f=page({verifySubmission:true,draft:variant==='human'?'Human draft':draft,receiptData:{[oldId]:{state:variant==='human'||variant==='other-chat'?'draft':variant,url:variant==='other-chat'?'https://chatgpt.com/c/other':'https://chatgpt.com/c/test'}}});const before=f.composer.value;assert.equal((await f.run('task',false,{replaceDraft:{id:oldId,fingerprint}})).ok,false);assert.equal(f.counts().clickCount,0);assert.equal(f.composer.value,before);}
+});
+
+test('a lost submission receipt can recover an observed unique request turn without another Send',async()=>{
+ const prompt='You are answering one request for a local Harness agent. Observe only.',saved={state:'submitting',url:'https://chatgpt.com/c/test'};
+ const f=page({verifySubmission:true,resume:saved,receiptData:{job:saved},prompt,initialSubmittedText:'HARNESS_REQUEST_ID job\n\n'+prompt});const probe=f.pulse();assert.equal(probe.resumeAvailable,true);assert.equal((await f.run()).ok,true);assert.equal(f.counts().clickCount,0);assert.equal(f.events.at(-1).type,'done');
+ const other=page({verifySubmission:true,resume:saved,receiptData:{job:saved},prompt,initialSubmittedText:'A different user message'});assert.equal(other.pulse().resumeAvailable,false);assert.equal(other.counts().clickCount,0);
+});
 test('ChatGPT home-editor hydration can empty a draft before Send without causing a second submission',async()=>{
  const f=page({modern:true,editable:true,semanticSend:true,emptyOnce:true});const result=await f.run();
  assert.equal(result.ok,true,result.error);assert.equal(f.counts().clickCount,1);assert.equal(f.composer.innerText,'test prompt');
@@ -203,7 +311,7 @@ test('a contenteditable draft must retain the new prompt before the send control
   const f=page({editable:true,draft:'old introduction'});assert.equal((await f.run()).ok,true);
   assert.equal(f.composer.innerText,'test prompt');assert.equal(f.counts().clickCount,1);
   const reverted=page({editable:true,revertDraft:true,draft:'old introduction'});
-  assert.match((await reverted.run()).error,/did not retain/);assert.equal(reverted.counts().clickCount,0);
+  assert.match((await reverted.run()).error,/did not retain|draft changed/);assert.equal(reverted.counts().clickCount,0);
 });
 test('inline auto-link layout whitespace does not alter the underlying editor message',async()=>{
  const f=page({editable:true,linkLayout:true,prompt:'{"url":"https://example.test/schema"}'});
@@ -338,11 +446,11 @@ test('website-origin capture excludes a later reply belonging to another native 
  assert.equal(fixture.events.some(event=>event.text?.includes('Wrong later response')),false);
 });
 
-test('connection notices inform ChatGPT without overwriting drafts or creating bridge events', async () => {
+test('connection notices never create model turns, edit drafts or create bridge events', async () => {
  const draft=page({draft:'My unsent message'}); assert.equal((await draft.notice(false)).sent,false); assert.equal(draft.composer.value,'My unsent message');
- const idle=page(); assert.equal((await idle.notice(false)).sent,true); assert.match(idle.composer.value,/Harness is OFFLINE/);
- assert.equal(idle.counts().clickCount,1); assert.equal(idle.events.length,0);
- const restored=page(); assert.equal((await restored.notice(true)).sent,true); assert.match(restored.composer.value,/online again/);
+ const idle=page(); const result=await idle.notice(false); assert.equal(result.sent,false); assert.equal(result.displayed,true); assert.equal(idle.composer.value,'');
+ assert.equal(idle.counts().clickCount,0); assert.equal(idle.counts().inputEvents,0); assert.equal(idle.events.length,0);
+ const restored=page(); assert.equal((await restored.notice(true)).displayed,true); assert.equal(restored.composer.value,''); assert.equal(restored.counts().clickCount,0);
 });
 
 test('refresh resumes capture of the saved turn without typing or sending the prompt again',async()=>{
@@ -431,4 +539,31 @@ for(const host of ['www.kimi.ai','www.kimi.com'])test(host+' reports its capacit
  const f=page({host,capacityNotice:message});const result=await f.run();
  assert.equal(result.ok,false);assert.match(result.error,/Too many people are chatting with Kimi/);
  assert.equal(f.counts().clickCount,1);assert.equal(f.events.some(e=>e.type==='done'),false);assert.ok(f.clock()<3000);
+});
+
+test('Gemini composer quota is surfaced before Send or completion, without replay or matching quoted/hidden notices',async()=>{
+ for(const beforeSend of [false,true]){
+  const f=page({host:'gemini.google.com',capacityNotice:{text:'Limit reached. Resets at 20:41',beforeSend}}),result=await f.run();
+  assert.equal(result.ok,false);assert.match(result.error,/Gemini usage limit: Limit reached\. Resets at 20:41/);
+  assert.equal(f.counts().clickCount,beforeSend?0:1);assert.equal(f.events.some(e=>e.type==='done'),false);
+ }
+ for(const ignored of [{quoted:true},{hidden:true}]){
+  const f=page({host:'gemini.google.com',capacityNotice:{text:'Limit reached. Resets at 20:41',beforeSend:true,...ignored}});
+  assert.equal((await f.run()).ok,true);assert.equal(f.counts().clickCount,1);
+ }
+ const loading=page({host:'gemini.google.com',capacityNotice:{text:'Limit reached. Resets at 20:41'},loadingFrom:0,loadingUntil:Infinity});
+ assert.match((await loading.run()).error,/Gemini usage limit/);assert.equal(loading.counts().clickCount,1);assert.ok(loading.clock()<3000);
+});
+
+test('every ordered provider refuses an older identical user turn after a Send without submitting twice',async()=>{
+ for(const p of Object.values(PROVIDERS).filter(p=>p.selectors.correlation==='ordered-user-message')){
+  const f=page({host:p.selectors.hosts[0],oldOrderedTurn:true});
+  const result=await f.run();assert.equal(result.ok,false,p.id);assert.match(result.error,/submission could not be identified/);assert.equal(f.counts().clickCount,1);assert.ok(!f.events.some(e=>e.type==='done'));
+ }
+});
+test('saved reply recovery rejects a different chat for every provider without sending',async()=>{
+ for(const p of Object.values(PROVIDERS)){
+  const f=page({host:p.selectors.hosts[0],resume:{state:'submitted',turnKey:'saved',url:'https://'+p.selectors.hosts[0]+'/different-chat'}});
+  assert.match((await f.run()).error,/another chat/);assert.equal(f.counts().clickCount,0);
+ }
 });

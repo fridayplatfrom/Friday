@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Friday",
-  "version": "0.10.3",
+  "version": "0.11.0",
   "description": "Friday connects chatbot websites to your local Harness. Experimental; no cookies or model API keys.",
   "permissions": [
     "storage",
@@ -26,11 +26,23 @@
     {
       "matches": [
         "https://chatgpt.com/*",
+        "https://chat.deepseek.com/*",
         "https://gemini.google.com/*",
+        "https://www.kimi.ai/*",
         "https://www.kimi.com/*",
         "https://kimi.com/*",
-        "https://www.kimi.ai/*",
-        "https://chat.deepseek.com/*"
+        "https://claude.ai/*",
+        "https://grok.com/*",
+        "https://chat.qwen.ai/*",
+        "https://chat.mistral.ai/*",
+        "https://chat.z.ai/*",
+        "https://agent.minimax.io/*",
+        "https://www.meta.ai/*",
+        "https://meta.ai/*",
+        "https://copilot.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*"
       ],
       "js": [
         "provider-catalog.js",

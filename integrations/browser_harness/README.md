@@ -1,5 +1,54 @@
 # Friday — browser connector for Harness
 
+## Tool discovery and unavailable-tool recovery
+
+`friday_tools` is a read-only native Harness tool. Call it with `{}` for the
+current agent's compact tool directory, or `{"query":"exact_tool_name"}` for
+its complete argument schema. Broader queries match names and descriptions;
+space/comma-separated terms match any term. Follow `nextOffset` with the same
+query and `offset` to fetch another page. Each result stays below 7,000 characters
+so Harness's native result pruning does not remove argument schemas. Schemas are
+never silently truncated. It reads the scoped registry again on every call.
+It does not execute listed tools or repair browser connections.
+
+If a website requests an unknown tool, the connector rejects the entire reply
+before emitting any native calls, then permits one correction using the current
+request's active catalog. A mixed batch containing an unknown name executes none
+of its members. Repeated errors stop the turn. No correction is attempted after
+text or artifacts have been emitted, after cancellation, for image-only or
+tool-free auxiliary requests, or for transport failures with uncertain delivery.
+Native execution errors and permission controls retain their existing behavior.
+This does not replay completed actions or resubmit the original human task.
+
+Historical validation before the adapter audit: 441 automated tests passed. Live Chrome tests with
+DeepSeek and Kimi rejected a deliberately unknown tool, recovered to exactly one
+native `friday_tools` call, and returned the result and final reply through
+Friday's AG-UI stream. No mutating tools were used. ChatGPT stopped before
+submission because its editor disappeared; Gemini stopped before submission
+because its editor retained 31,999 of 59,905 characters. Those two live paths
+were unverified at that point; their transport failures were not replayed.
+
+v0.10.5 reasserts the current discovery entry point on incremental and repair
+turns. Gemini requests use a 28,000-character editor budget with the existing
+lossless acknowledged context transfer for larger snapshots. Connection notices
+update status only, never send chatbot prompts. Busy websites are passively
+observed for up to two minutes before a new submission; editor remount recovery
+stays before the single Send click. Cancellation during that wait does not stop
+an unrelated website generation. Literal tool-code extraction supports code
+without a `pre` wrapper, preserving code bytes and rejecting extra prose/math.
+
+AG-UI subscribers use recent in-memory records after initial archive replay;
+idle connections do not reread the lifetime audit every 100ms. Full diagnostic
+journal reads yield to heartbeat delivery and accept a monotonic `after` cursor.
+The audit remains on disk and native tool/action receipts remain authoritative.
+See [BASELINE_TEST.md](BASELINE_TEST.md) for the current live evidence and remaining
+acceptance gates; automated coverage is not a production-readiness guarantee.
+Desktop status publication also leaves saved, unused provider tabs dormant;
+explicit focus and real task readiness still load them. Active background tasks
+continue painting underneath the native interface. Local validation passed all
+456 tests. Live ChatGPT browser navigation/snapshot and Gemini discovery,
+directory-read and unknown-tool recovery returned full replies to Friday.
+
 ## Two concurrent browser requests (v0.10.0)
 
 Chrome extension mode allows two active model requests across independent Friday
@@ -372,7 +421,8 @@ Friday transfers the full original request JSON in bounded context-only parts.
 Each part requires an exact transfer-specific acknowledgement. Only after all
 parts acknowledge does Friday send the task-commit message and accept a tool call
 for Harness to validate. Part acknowledgements never become assistant answers or
-authorize local tools. Cancellation or a bad acknowledgement stops before commit
+authorize local tools. A wrong echoed identifier receives one data-only correction.
+Cancellation, a tool response, or an uncorrected acknowledgement stops before commit
 and does not advance the checkpoint. The next confirmed continuation returns to
 the normal incremental path.
 
@@ -390,13 +440,16 @@ agent is idle. This runs Harness's own compaction engine: it creates a structure
 checkpoint for earlier conversation and continues from that summary. The native
 session log records the operation. A pending task must finish or stop first.
 
-Friday v0.4.19 uses a 32,768-token local planning budget. This is scheduling
+Friday uses a 65,536-token local planning budget. This is scheduling
 metadata, not an authoritative statement about the website's hidden capacity.
 `configure_compaction.ps1` configures the existing native compactor for the
 `browser-web/chatgpt-web` route in Standard, PTC, Minimal and Cordis presets, with
 automatic compaction, 4,096 tokens of headroom, a 0.6 threshold ratio, 2,048 retained
 tokens and a 2,048-token summary budget. With the normal 4,096-token response
-reservation, native compaction starts around 19,660 estimated tokens. Website
+reservation, native compaction starts around 39,321 estimated tokens. The former
+32K budget churned after the full registry and a few source reads during a live
+backend build; the current budget leaves room for those reads and tool results.
+Website
 token usage is not invented or reported as known.
 
 The previous native 65,536-token default headroom did not fit Friday's former
@@ -538,6 +591,97 @@ waiting continuation, and shutdown cannot dispatch a replacement request. Other
 overlapping native tasks reported busy in v0.4.21. This historical restriction is
 superseded by the v0.10.0 scheduler above; the dedicated image studio still retains
 its existing admission rules.
+
+## Development preview and direct model selection
+
+For a staged website build, first write a minimal working page, then open it with
+the native Browser tool before adding the remaining features. Adding
+`?friday-live=1` to its workspace `file:///.../index.html` address opts into the
+existing local preview server's live reload. It checks HTML and same-origin
+stylesheet/script content tags every 1.5 seconds and reloads the same tab only
+when a file changes. It sends no model prompts or tool actions. Typing into the
+page pauses auto reload for that document to preserve unsaved input; refresh
+manually when ready. Ordinary previews do not inject this script.
+Preview port and capability identity are persisted in private workspace state;
+backend startup restores those preview servers without opening browser contexts
+or replaying agent actions. An occupied saved port is reported rather than silently
+changing the origin and losing its localStorage.
+
+The native model menu now goes directly to the model list when the intermediate
+pane contains only a browser-model selector. Reasoning/settings panes with more
+than one action retain the original controls, selection callbacks and locks.
+
+Malformed tool envelopes (wrong/extra fields, non-object arguments or oversized
+batches) receive one correction request before any call is emitted. A second
+invalid reply stops explicitly; transport failures and uncertain actions are
+never automatically resubmitted through this mechanism.
+
+Browser file uploads and drops resolve real filesystem paths within the current
+workspace before dispatch. On Windows, the forwarded filename uses the exact
+allowed-root spelling so ordinary capitalization differences cannot cause a
+false access denial. Outside-workspace paths, redirected links and directories
+fail before a browser action receipt is created.
+
+Native Browser file chooser interception is scoped to active agent operations and
+their pending upload. An idle, manually clicked upload uses the normal OS picker
+even when the automation connection remains attached.
+
+A short, tool-free readiness/status promise for a direct action request receives
+one continuation correction. This does not prove semantic task completion.
+The latest human request is explicit in full and incremental context, including
+after compaction; auxiliary summaries do not become execution requests.
+Transient DOM remounts before any output is committed are accepted only from the
+validated complete final reply. Already-streamed text and uncertain submissions
+are never replayed by these repairs. A misplaced marker after delivered prose
+can receive one separate correction; its rejected body never executes, and the
+delivered text retains its own native block.
+
+Context-only transfers repeat their acknowledgement after each fragment. An
+echoed historical request ID gets one data-only correction before commit; repeated
+mismatches or tool responses stop the transfer. Acknowledgement is not evidence
+that the website model performed the requested task.
+
+On the inspected Windows native sandbox provider, a missing cached private temp
+directory is renewed by the existing native grant allocator before dispatch.
+Replacement paths and unknown grant shapes fail closed. No command is replayed
+or given broader permissions. Private `sandbox-health.jsonl` diagnostics record
+native cleanup and unexpected disappearance; see
+[RECOVERY_HARDENING_TEST.md](RECOVERY_HARDENING_TEST.md) for test evidence and the
+limits of attributing historical deletion.
+
+## Website verification
+
+Browser-capable tasks receive guidance to inspect, act, assert, repair and retest
+through the existing native tools. Linked post-action snapshots explicitly require
+inspection before a UI assertion; hidden panels must be opened before interaction.
+Uncertain writes retain the existing receipt review and are never blindly replayed.
+Gemini's visible composer usage-limit notice stops submission or reply collection
+with its reset notice. See [BROWSER_VERIFICATION_TEST.md](BROWSER_VERIFICATION_TEST.md)
+for live findings, tests and remaining limits.
+
+## Browser task latency
+
+Friday reuses schemas already supplied for the current scoped tool catalog.
+Incremental messages include bounded, complete current schemas for recently used
+tools and common browser steps. Removed or changed tools are never authorized by
+the cache hints; native dispatch remains authoritative.
+
+Small action-generated YAML snapshots (up to 6 KB) from the workspace's
+`.friday-browser-artifacts` directory are included with the original tool result.
+Large, missing or outside-root snapshots retain their links and require explicit
+inspection. This does not execute another browser action. A successful receipt
+awaiting its own delivery acknowledgement does not require a separate tab-list
+poll; unresolved receipts still block subsequent writes.
+
+The authenticated Models status endpoint exposes aggregate `metrics.stages`
+for queue, dispatch, acceptance, accepted-to-first-observed-reply, reply transfer
+and total request duration. Accepted-to-first-reply includes website generation
+and page observation; these are not provider-internal inference measurements.
+Local browser results expose setup/action/observation timings. Private journal
+`context-timing` records describe preparation and multipart transfer overhead.
+Public metrics contain no prompts, URLs, filenames, credentials or request IDs.
+
+See [SPEED_TEST.md](SPEED_TEST.md) for the live comparison and its limitations.
 
 ## Rollback procedure
 

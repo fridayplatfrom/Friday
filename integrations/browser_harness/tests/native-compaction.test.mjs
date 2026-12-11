@@ -8,7 +8,11 @@ test('Friday native pressure and retention budgets fit Harness request/output he
  assert.equal(model.context.contextWindow,FRIDAY_CONTEXT_WINDOW);
  const p=FRIDAY_COMPACTION_POLICY;
  const threshold=Math.floor(Math.min(FRIDAY_CONTEXT_WINDOW*p.thresholdRatio,FRIDAY_CONTEXT_WINDOW-model.defaultMaxTokens-p.headroomTokens));
- assert.equal(threshold,19660);assert.ok(p.retainTokens<threshold);assert.ok(p.maxTokens<FRIDAY_CONTEXT_WINDOW-p.headroomTokens);
+ assert.equal(threshold,39321);assert.ok(p.retainTokens<threshold);assert.ok(p.maxTokens<FRIDAY_CONTEXT_WINDOW-p.headroomTokens);
+ // Observed live registry + system + native checkpoint + four source excerpts
+ // must fit before pressure compaction, rather than compacting on every step.
+ const representativeInputTokens=Math.ceil((47161+6008+7503+22000)/4);
+ assert.ok(representativeInputTokens+model.defaultMaxTokens<threshold);
  assert.throws(()=>new BrowserAdapter({},{contextWindow:100}),/contextWindow/);
 });
 

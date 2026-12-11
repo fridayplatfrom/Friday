@@ -79,7 +79,7 @@ export async function captureToolImages(bridge, id, event) {
     if(bridge.sessions.get(id)?.activityScreenshots?.some(image=>image.key===key))continue;
     const image=await bridge.readImage(block.attachment);
     const saved=bridge.sessions.saveImage(Buffer.from(image.data),image.mediaType,'Harness tool screenshot');
-    bridge.sessions.update(id,{activityScreenshots:[...(bridge.sessions.get(id)?.activityScreenshots||[]),{...saved,key,callId:message.toolCallId||message.callId}].slice(-20)});
+    bridge.sessions.update(id,{activityScreenshots:[...(bridge.sessions.get(id)?.activityScreenshots||[]),{...saved,key,callId:message.toolCallId||message.callId,capturedAt:Date.now(),toolName:bridge.activity.get(id).tools.find(t=>t.id===(message.toolCallId||message.callId))?.name||null}].slice(-20)});
     bridge.activity.emit(id,'CUSTOM',{name:'friday.screenshot',value:{id:saved.id,callId:message.toolCallId||message.callId}});
   }
 }

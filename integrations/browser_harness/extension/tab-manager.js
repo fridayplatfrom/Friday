@@ -6,7 +6,12 @@ const provisionalURL=(site,value)=>{try{const pattern=globalThis.FridayProviderC
 const safeURL = (site, value) => {
   try { const url = new URL(value); return url.protocol==='https:'&&!url.username&&!url.password&&globalThis.FridayProviderCatalog[site]?.selectors.hosts.includes(url.host) ? url.origin + url.pathname : null; } catch { return null; }
 };
-const conversationURL=(site,value)=>{const url=safeURL(site,value);if(!url)return null;const path=new URL(url).pathname,provider=globalThis.FridayProviderCatalog[site],pattern=provider?.conversationPath;if(provider?.provisionalConversationPath&&new RegExp(provider.provisionalConversationPath).test(path))return null;return site==='chatgpt-web'&&/^\/c\/[^/]+\/?$/.test(path)||site==='deepseek-web'&&/^\/a\/chat\/s\/[^/]+\/?$/.test(path)||pattern&&new RegExp(pattern).test(path)?url:null;};
+const conversationURL=(site,value)=>{
+ const url=safeURL(site,value);
+ if(!url||provisionalURL(site,url))return null;
+ const pattern=globalThis.FridayProviderCatalog[site]?.conversationPath;
+ return pattern&&new RegExp(pattern).test(new URL(url).pathname)?url:null;
+};
 export async function browserRead(action,timeoutMs=1500){
  let timer;try{return await Promise.race([Promise.resolve().then(action),new Promise((_,reject)=>{timer=setTimeout(()=>{const error=new Error('Chrome tab lookup timed out. The saved tab was preserved; no replacement tab was opened.');error.code='FRIDAY_BROWSER_READ_TIMEOUT';reject(error);},timeoutMs);})]);}finally{clearTimeout(timer);}
 }
@@ -29,6 +34,11 @@ export async function findSavedTab(chrome,pair,pairs=[],readTimeoutMs=1500){
  if(Number.isInteger(pair.tabId)){
   try{
    const tab=await browserRead(()=>chrome.tabs.get(pair.tabId),readTimeoutMs);
+   const pending=tab.status==='loading'&&safeURL(pair.site,tab.pendingUrl);
+   // Chrome initially exposes about:blank/chrome://newtab while the requested
+   // provider URL is pending. This is the same owned tab, not proof it moved.
+   // Keep the raw metadata; callers must still wait for the real document.
+   if(pending&&(!pinned||pending===pinned))return tab;
    if(!safeURL(pair.site,tab.url))throw Object.assign(new Error('The paired website tab was navigated to another website. Return it to '+pair.url+' and retry.'),{code:'FRIDAY_PAIRED_TAB_MOVED'});
    if(!pinned||safeURL(pair.site,tab.url)===pinned)return tab;
   }catch(error){if(error.code==='FRIDAY_PAIRED_TAB_MOVED')throw error;if(!missingTab(error))failure=error;}
@@ -73,7 +83,7 @@ export class WebsiteTabManager {
       catch(error){if(!this.chrome.windows?.create||!/no current window|no normal window/i.test(error.message))throw error;const window=await this.chrome.windows.create({url:navigationUrl,type:'normal',focused:true});tab=window.tabs?.[0];if(!tab)throw new Error('Chrome opened without a usable provider tab.');}
     }
     state = { sessionId: command.sessionId || 'unscoped', site: command.site, tabId: tab.id,
-      url: provisionalURL(command.site,tab.url)?URLS[command.site]:safeURL(command.site, tab.url) || navigationUrl || state.url };
+      url: pinned || (provisionalURL(command.site,tab.url)?URLS[command.site]:safeURL(command.site, tab.url) || navigationUrl || state?.url) };
     for(const [oldKey,p]of Object.entries(pairs))if(oldKey!==key&&p.sessionId===state.sessionId&&p.site===state.site)delete pairs[oldKey];
     pairs[key] = state; await this.chrome.storage.local.set({ [KEY]: pairs });
     return { tab, reset: false, navigationUrl, binding: state };

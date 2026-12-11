@@ -1,8 +1,9 @@
 /** Fixed text-only test: never executes model-produced tools or replays a test ID. */
+import {PROVIDERS} from './providers.mjs';
 export const setupSession=(clientId,site)=>'friday-setup-'+clientId+'-'+site;
 export function startSetupTest(bridge,input){
  if(!bridge.desktopOwner||input.clientId!==bridge.desktopOwner)throw Error('Friday Desktop ownership required.');
- if(!['chatgpt-web','gemini-web','deepseek-web','kimi-web'].includes(input.site)||! /^[a-f0-9-]{36}$/.test(input.id||''))throw Error('Invalid setup test.');
+ if(!Object.hasOwn(PROVIDERS,input.site)||! /^[a-f0-9-]{36}$/.test(input.id||''))throw Error('Invalid setup test.');
  bridge.setupTests??=new Map();
  if(bridge.setupTests.has(input.id))return bridge.setupTests.get(input.id);
  const sessionId='friday-setup-'+input.id;

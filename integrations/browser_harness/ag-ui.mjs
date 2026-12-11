@@ -45,7 +45,7 @@ export class FridayAGUI {
   }
   state(id,activity) {
     const run=this.active(id);if(!run)return;
-    const screenshots=(this.bridge.sessions.get(id)?.activityScreenshots||[]).map(({id,url,mime,alt,callId})=>({id,url,mime,alt,callId}));
+    const screenshots=(this.bridge.sessions.get(id)?.activityScreenshots||[]).map(({id,url,mime,alt,callId,capturedAt,toolName})=>({id,url,mime,alt,callId,capturedAt,toolName}));
     this.emit(id,run.runId,{type:'STATE_SNAPSHOT',snapshot:{friday:{phase:activity.phase,message:activity.message,screenshots}}});
   }
   stream(id,frame) {
@@ -94,6 +94,12 @@ export class FridayAGUI {
     }
   }
   records(id,runId,after=0){return this.journal.list(id).filter(e=>e.data.runId===runId&&e.seq>after);}
+  async recordsSince(id,runId,after=0){
+    const through=this.journal.sequence;
+    const first=this.journal.events[0]?.seq||through+1;
+    const records=after>=first-1?this.journal.events:await this.journal.listAsync(id,{after});
+    return {through,records:records.filter(e=>e.sessionId===id&&e.data.runId===runId&&e.seq>after&&e.seq<=through)};
+  }
   admit(raw) {
     const input=RunAgentInputSchema.parse(raw),id=input.threadId;
     if(!uuid.test(input.runId)||id.length>200||!this.bridge.sessions.get(id))throw new Error('Select an existing Friday session and supply a UUID runId.');
@@ -125,14 +131,19 @@ export class FridayAGUI {
     res.writeHead(200,{'Content-Type':encoder.getContentType(),'Cache-Control':'no-store','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'});res.flushHeaders?.();
     let cursor=after,lastHeartbeat=Date.now();
     try{while(!res.destroyed&&!this.closing){
-      for(const record of this.records(id,runId,cursor)){
+      const batch=await this.recordsSince(id,runId,cursor);
+      for(const record of batch.records){
         if(res.destroyed)break;cursor=record.seq;
         if(!res.write(`id: ${cursor}\n`+encoder.encode(record.data.event)))await new Promise(resolve=>{
           const done=()=>{clearTimeout(timer);res.off('drain',done);res.off('close',done);resolve();};
           const timer=setTimeout(()=>{res.destroy();done();},5000);res.once('drain',done);res.once('close',done);
         });
       }
-      if(this.run(id,runId)?.status!=='running')break;
+      // Advance past other chats too: an idle subscriber must never rescan a
+      // lifetime archive on each 100ms heartbeat while another chat streams.
+      cursor=Math.max(cursor,batch.through);
+      const current=this.run(id,runId);
+      if(current?.status!=='running'&&cursor>=(current?.lastSeq||0))break;
       if(Date.now()-lastHeartbeat>10000){res.write(': keepalive\n\n');lastHeartbeat=Date.now();}
       await delay(100);
     }}finally{this.connections--;res.end();}

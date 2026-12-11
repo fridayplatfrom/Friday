@@ -57,7 +57,7 @@ startup timeout, increased its launch timeout to 60 seconds, and reran all 13
 store tests successfully. A read-only query confirmed order GB-DD8EBDE122 (499)
 survived restart. Store source/database recovery was performed through Harness;
 no database/cache files were deleted. The final native report is in
-`C:/Users/ankus/Documents/deepseek-harness/default-workspace/goodbowl-store/QA.md`.
+`<Friday workspace>/goodbowl-store/QA.md`.
 
 ## Audit storage and performance
 

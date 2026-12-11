@@ -12,6 +12,17 @@ export function websiteURL(site, value) {
   } catch { return null; }
 }
 
+/** Remote chat identity comes only from a validated, permanent provider route.
+ * Chrome tab IDs are ephemeral; neither auth parameters nor local drafts are IDs. */
+export function websiteChatId(site, value) {
+  const safe = websiteURL(site, value);
+  if (!safe) return null;
+  const path = new URL(safe).pathname, provider = PROVIDERS[site];
+  if (provider.provisionalConversationPath && new RegExp(provider.provisionalConversationPath).test(path)) return null;
+  const pattern = provider.conversationPath;
+  return pattern && new RegExp(pattern).test(path) ? path.split('/').filter(Boolean).at(-1) : null;
+}
+
 /** Session metadata and generated raster assets, local to the authenticated Harness owner. */
 export class SessionStore {
   constructor(directory,{autoTwoWay=false}={}) {
@@ -50,8 +61,9 @@ export class SessionStore {
     const safe = websiteURL(site, url);
     if (!safe || !Number.isInteger(tabId)) throw new Error('Invalid website tab binding.');
     const previous = this.get(sessionId)?.pairs?.[site];
-    if (previous?.url === safe && previous.tabId === tabId) return;
-    const pairs = { ...this.get(sessionId)?.pairs, [site]: { site, url: safe, tabId } };
+    const chatId = websiteChatId(site, safe);
+    if (previous?.url === safe && previous.tabId === tabId && previous.chatId === chatId) return;
+    const pairs = { ...this.get(sessionId)?.pairs, [site]: { site, url: safe, chatId, tabId } };
     const introductions = { ...this.get(sessionId)?.introductions };
     const introduction = introductions[site];
     if (site === 'chatgpt-web' && introduction) {

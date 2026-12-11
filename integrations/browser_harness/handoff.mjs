@@ -24,6 +24,14 @@ export function providerCheckpoint(state,site){
  return state?.providerContexts?.[site]||(state?.contextCheckpoint?.site===site?state.contextCheckpoint:null);
 }
 
+// Auxiliary turns (especially tool-free compaction) replace the website's latest
+// task instructions. The next task must reassert its complete active catalog.
+export function invalidateProviderContext(store,id,site){
+ const state=store?.get(id);if(!state)return;
+ const providerContexts={...state.providerContexts};delete providerContexts[site];
+ store.update(id,{providerContexts,...(state.contextCheckpoint?.site===site?{contextCheckpoint:null}:{})});
+}
+
 export function confirmProvider(store,id,site,checkpoint,handoff){
  const state=store?.get(id)||{};
  store?.update(id,{activeProvider:site,pendingHandoff:null,

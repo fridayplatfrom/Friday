@@ -1,0 +1,93 @@
+{
+  "source": "Friday existing browser connector; copied at build time, never patched in place",
+  "files": [
+    {
+      "file": "provider-catalog.js",
+      "sha256": "465dcd1812cfef3995490df08cf17f3bc664c12aacffa15ccdf2b87758bdc259"
+    },
+    {
+      "file": "turns.js",
+      "sha256": "de7a14ed83438e6deb85c5f8f77adedec8bfd858a346d93933660bb7114bd46e"
+    },
+    {
+      "file": "content.js",
+      "sha256": "0d2ea07f1138e68b3dd3c5ee181c1dd68df55d74c05163a03c12d23fc6413443"
+    },
+    {
+      "file": "tab-manager.js",
+      "sha256": "60f7afde6f23312bd2e5170cb2da69d39f1e7502066c491263819e3e181a0eb8"
+    },
+    {
+      "file": "provider-icons.js",
+      "sha256": "77edec0b900c2427592bfa6f9c65bcaecc9b22e8f84eb4e5251fb64b474825b6"
+    },
+    {
+      "file": "transfers.js",
+      "sha256": "683e421d0e0b892055fc296fcf56485822bd6a217f616c919beeabe0737b2f1a"
+    },
+    {
+      "file": "delivery-lifecycle.js",
+      "sha256": "6a5a1e116523612d364f5c5453421ac257de175590ac7a2c2e375208b04cb8b7"
+    },
+    {
+      "file": "onboarding-client.mjs",
+      "sha256": "4c63217bbf8e6bfbad07c7dba75cb9a793409b12175ad95ad6a0ab88878d76ff"
+    },
+    {
+      "file": "direct-model-menu.mjs",
+      "sha256": "8b4b48e567a60aa93d7ee9b60759462ccc86942c07188bf0c5df9883dbd3ef0a"
+    },
+    {
+      "file": "request-scheduler.mjs",
+      "sha256": "498b8fbb0faf95a866c1e812f0c4d33de688d2329b5b1f03e47f05152579f2e0"
+    },
+    {
+      "file": "provider-contract.mjs",
+      "sha256": "3a711a84e25f2f438661daa86e4e7a57c258e3fbf6d77dc59ac9a9b53f190acb"
+    },
+    {
+      "file": "interactions.mjs",
+      "sha256": "2fd50eee499d340f7166bcaf823cf317e630cdd213f82cac469c1b9646f712e5"
+    },
+    {
+      "file": "activity.mjs",
+      "sha256": "23e0c61e13043b311ec4d2e0cfb9ed2573d7f4680824979560d55097812a0ed9"
+    },
+    {
+      "file": "tool-discovery.mjs",
+      "sha256": "eefbdbe7a15411fabe258562a6d3260a949f09a21f010a01a8a8e756b847da7e"
+    },
+    {
+      "file": "protocol.mjs",
+      "sha256": "62f1d836b5fe99ac541453bc1eacb223447b96895136e1dcb96d3ff5c3d567f1"
+    },
+    {
+      "file": "adapter-compatibility.mjs",
+      "sha256": "5ba4a8e7ca78dec89d480bfbc016053e5a940a5762537de28a491ff6dce29f40"
+    },
+    {
+      "file": "browser-testing.mjs",
+      "sha256": "c33323dbf642f1834f8c4f62f99e081eb13f0202f9d64325fb8fddc7488b73df"
+    },
+    {
+      "file": "file-workflow.mjs",
+      "sha256": "8f4d156f45cd1de0992f08519f20c1838c385ba077b8de1e07cfe6030f2a766d"
+    },
+    {
+      "file": "providers.mjs",
+      "sha256": "188f6bdb09b43911656c75e720ad6d7e6ff38b38e67560e6f46c5a7ac90f2d7d"
+    },
+    {
+      "file": "context.mjs",
+      "sha256": "69cf2a18967201174c5907ea7cf131c3db3f8f611721ea35c3412b81102dd744"
+    },
+    {
+      "file": "handoff.mjs",
+      "sha256": "1b498ed016e8dc327c9ff675a89397a97c0f9b5e80b22e43f937279c62feff4b"
+    },
+    {
+      "file": "session-store.mjs",
+      "sha256": "faa9039b4ed878bb5cc60d3c345ec8baac42ccc91289ff54fdb7a5d8976734de"
+    }
+  ]
+}

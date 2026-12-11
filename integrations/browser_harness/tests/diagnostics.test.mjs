@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {recentMetrics,failureDetails,recoveryDiagnostic} from '../diagnostics.mjs';
+import {recentMetrics,failureDetails,recoveryDiagnostic,requestTiming} from '../diagnostics.mjs';
+
+test('stage timings separate queue, dispatch, acceptance and observed reply without inventing missing spans',()=>{
+ const result=requestTiming({timingStart:100,queueMs:12,dispatchedAt:120,submittedAt:150,firstReplyAt:190},250);
+ assert.deepEqual(result,{queueMs:12,dispatchMs:20,acceptanceMs:30,acceptedToFirstReplyMs:40,replyTransferMs:60,totalMs:150});
+ assert.equal(requestTiming({timingStart:100},150).acceptanceMs,null);assert.equal(requestTiming({timingStart:200},150).totalMs,null);
+ const events=[{type:'request',at:100,data:{id:'private',prompt:'SECRET'}},{type:'request-timing',at:250,data:{id:'private',...result,url:'SECRET'}},{type:'request-timing',at:260,data:{id:'private',totalMs:999}}];
+ const metrics=recentMetrics(events);assert.deepEqual(metrics.stages.totalMs,{samples:1,mean:150});assert.equal(metrics.stages.queueMs.mean,12);assert.doesNotMatch(JSON.stringify(metrics),/SECRET|private/);
+});
 
 test('a page channel closing after acceptance is a connection failure with no safe automatic resend',()=>{
  const error='A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received';

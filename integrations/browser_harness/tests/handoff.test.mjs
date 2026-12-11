@@ -16,6 +16,26 @@ function setup(store=new SessionStore()){
 }
 const options=(model,messages)=>({sessionId:'task',model,system:'Workspace Write; native approvals required.',tools:[{name:'pwsh',parameters:{type:'object'}}],messages});
 
+test('compaction invalidates website task context and reasserts tools without losing other provider checkpoints',async()=>{
+ const f=setup(),initial=[human('Create project')];
+ await collect(f.adapter.stream(options('chatgpt-web',initial)));
+ f.store.update('task',{providerContexts:{...f.store.get('task').providerContexts,'gemini-web':{site:'gemini-web',catalog:'other',hashes:[]}}});
+ await collect(f.adapter.stream({...options('chatgpt-web',[human('Summarize only')]),purpose:'compaction'}));
+ assert.equal(providerCheckpoint(f.store.get('task'),'chatgpt-web'),null);
+ assert.equal(providerCheckpoint(f.store.get('task'),'gemini-web').catalog,'other');
+ const before=f.calls.length;
+ await collect(f.adapter.stream(options('chatgpt-web',[...initial,human('Continue existing files')])));
+ const payload=JSON.parse(f.calls[before].prompt.slice(f.calls[before].prompt.indexOf('{"system":')));
+ assert.equal(payload.tools[0].name,'pwsh');assert.equal(payload.messages.length,2);
+ assert.match(f.calls[before].prompt,/complete request snapshot/);
+});
+
+test('an interrupted auxiliary request also invalidates the stale website checkpoint',async()=>{
+ const f=setup();await collect(f.adapter.stream(options('chatgpt-web',[human('Initial task')])));f.fail();
+ await assert.rejects(collect(f.adapter.stream({...options('chatgpt-web',[human('Summarize')]),purpose:'compaction'})),/Provider unavailable/);
+ assert.equal(providerCheckpoint(f.store.get('task'),'chatgpt-web'),null);
+});
+
 test('Kimi to Gemini and back uses provider-specific acknowledged context and native tool receipts',async()=>{
  const f=setup(),initial=[human('Build ORBIT in the same workspace')];
  await collect(f.adapter.stream(options('kimi-web',initial)));

@@ -30,6 +30,15 @@ export function recoveryDiagnostic(error,job={},now=Date.now()){
    nextAction:submission==='submitted'||submission==='unknown'?'Inspect the paired conversation and saved native tool results before retrying or switching providers. '+failureDetails(error).nextAction:failureDetails(error).nextAction};
 }
 
+export function requestTiming(job,end){
+ const elapsed=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&b>=a?b-a:null;
+ return {queueMs:Number.isFinite(job.queueMs)&&job.queueMs>=0?job.queueMs:null,
+   dispatchMs:elapsed(job.timingStart,job.dispatchedAt),
+   acceptanceMs:elapsed(job.dispatchedAt,job.submittedAt),
+   acceptedToFirstReplyMs:elapsed(job.submittedAt,job.firstReplyAt),
+   replyTransferMs:elapsed(job.firstReplyAt,end),totalMs:elapsed(job.timingStart,end)};
+}
+
 /** Bounded local operational facts only: never return prompts, URLs, filenames or secrets. */
 export function recentMetrics(events,{limit=2000}={}){
  const window=events.slice(-limit),requests=new Map(),latencies=[];
@@ -46,6 +55,12 @@ export function recentMetrics(events,{limit=2000}={}){
    if(Number.isFinite(event.at-request.start)&&event.at>=request.start)latencies.push(event.at-request.start);
  }
  const first=[...requests.values()].filter(r=>r.first!==null&&r.first>=r.start).map(r=>r.first-r.start);
+ const stages={};const timings=new Map();
+ for(const event of window)if(event.type==='request-timing'&&requests.has(event.data?.id)&&!timings.has(event.data.id))timings.set(event.data.id,event.data);
  const mean=values=>values.length?Math.round(values.reduce((sum,n)=>sum+n,0)/values.length):null;
- return {scope:'recent local transport attempts; not complete-task success or token usage',eventWindow:window.length,attempts:requests.size,completed,failed,cancelled,imageWaits:waits,meanDurationMs:mean(latencies),meanFirstObservedReplyMs:mean(first)};
+ for(const key of ['queueMs','dispatchMs','acceptanceMs','acceptedToFirstReplyMs','replyTransferMs','totalMs']){
+   const values=[...timings.values()].map(t=>t[key]).filter(n=>Number.isFinite(n)&&n>=0);
+   stages[key]={samples:values.length,mean:mean(values)};
+ }
+ return {scope:'recent local transport attempts; not complete-task success or token usage; accepted-to-first-reply includes website generation and page observation',eventWindow:window.length,attempts:requests.size,completed,failed,cancelled,imageWaits:waits,meanDurationMs:mean(latencies),meanFirstObservedReplyMs:mean(first),stages};
 }

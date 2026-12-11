@@ -61,7 +61,7 @@ test('matrix: context fragments round-trip Unicode and Markdown under multiple t
   if(text.length>1000000)continue;
   try{
    const transfer=buildContextTransfer(options,{maxChars:budget,transferId:'matrix'});
-   const fragments=transfer.parts.map(part=>{assert.ok(part.prompt.length<=budget);return JSON.parse(part.prompt.split('FRIDAY_CONTEXT_PART_JSON\n')[1]).content;});
+   const fragments=transfer.parts.map(part=>{assert.ok(part.prompt.length<=budget);return JSON.parse(part.prompt.split('FRIDAY_CONTEXT_PART_JSON\n')[1].split('\nFRIDAY_CONTEXT_PART_END\n')[0]).content;});
    assert.equal(JSON.parse(fragments.join('')).messages[0].content[0].text,text);cases++;
   }catch(error){assert.equal(error.code,'FRIDAY_CONTEXT_LIMIT');}
  }

@@ -1,7 +1,8 @@
+import {desktopProviders} from './policy.mjs';
 // Renderer coordinates are accepted only for a known provider in the active session.
 export function dockBounds(input, sessionId, width, height) {
  if (!input || input.sessionId !== sessionId || !/^session-[a-f0-9-]{36}$/i.test(sessionId || '') ||
-     !['chatgpt-web','gemini-web','deepseek-web','kimi-web'].includes(input.site) ||
+     !desktopProviders.some(provider=>provider.id===input.site) ||
      typeof input.tabId !== 'string' || input.tabId.length > 200) return null;
  if (input.visible !== true) return {visible:false};
  const {x,y,width:w,height:h}=input;

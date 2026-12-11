@@ -1,4 +1,6 @@
-import {mkdirSync,appendFileSync,existsSync,writeFileSync,openSync,readSync,closeSync,truncateSync} from 'node:fs';
+import {mkdirSync,appendFileSync,existsSync,writeFileSync,openSync,readSync,closeSync,truncateSync,createReadStream} from 'node:fs';
+import {createInterface} from 'node:readline';
+import {setImmediate as yieldToIO} from 'node:timers/promises';
 import {StringDecoder} from 'node:string_decoder';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -43,5 +45,20 @@ export class DeliveryJournal {
  append(sessionId,type,data={}){const event={seq:++this.sequence,at:Date.now(),sessionId,type,data},line=JSON.stringify(event);if(this.file)appendFileSync(this.file,line+'\n');this.remember(event,Buffer.byteLength(line));return event.seq;}
  *all(){if(this.file){if(!existsSync(this.file)&&this.sequence===0)return;for(const {line}of records(this.file))if(line)yield JSON.parse(line);}else yield* this.events;}
  list(sessionId){const result=[];for(const event of this.all())if(event.sessionId===sessionId)result.push(event);return result;}
+ // Diagnostics must not pause heartbeat/stream delivery while scanning an old
+ // disk archive. Keep the full audit API, with an optional monotonic cursor.
+ async listAsync(sessionId,{after=0}={}){
+  if(!Number.isSafeInteger(after)||after<0)throw Error('Invalid journal cursor.');
+  if(!this.file)return this.events.filter(e=>e.sessionId===sessionId&&e.seq>after);
+  if(!existsSync(this.file)&&this.sequence===0)return [];
+  const last=this.sequence,result=[],input=createReadStream(this.file,{encoding:'utf8'}),lines=createInterface({input,crlfDelay:Infinity});let count=0;
+  try{for await(const line of lines){
+   if(!line)continue;const event=JSON.parse(line);
+   if(event.seq>last)break;
+   if(event.sessionId===sessionId&&event.seq>after)result.push(event);
+   if(++count%32===0)await yieldToIO();
+  }}finally{lines.close();input.destroy();}
+  return result;
+ }
  interrupted(){const jobs=new Map();for(const event of this.all()){if(event.type==='request')jobs.set(event.data.id,event);if(['complete','failed','cancelled'].includes(event.type))jobs.delete(event.data.id);}return [...jobs.values()];}
 }

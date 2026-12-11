@@ -1,9 +1,9 @@
 import {fridayThemeScript} from './theme.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync,appendFileSync,mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserBridge } from './bridge.mjs';
-import { SITES, buildPrompt, nativeImagePrompt, ReplyDecoder, HARNESS_INTRODUCTION, INTRODUCTION_ACK, INTRODUCTION_VERSION } from './protocol.mjs';
+import { SITES, buildPrompt, nativeImagePrompt, ReplyDecoder, HARNESS_INTRODUCTION, INTRODUCTION_ACK, INTRODUCTION_VERSION,activeRequest } from './protocol.mjs';
 import { DemoFormServer } from './demo-form.mjs';
 import { BrowserDriver } from './browser-driver.mjs';
 // Retain the native Browser tab; agent browser tools remain a separate provider.
@@ -15,8 +15,12 @@ import { FRIDAY_CONTEXT_WINDOW } from './native-compaction.mjs';
 import { activeTools, requestControls, StopSequences, nativeFailure } from './adapter-compatibility.mjs';
 import {failureDetails} from './diagnostics.mjs';
 import {captureToolImages} from './activity.mjs';
-import {providerHandoff,providerCheckpoint,confirmProvider} from './handoff.mjs';
+import {providerHandoff,providerCheckpoint,confirmProvider,invalidateProviderContext} from './handoff.mjs';
 import {sessionRecovery} from './session-recovery.mjs';
+import {registerFridayTools,unavailableToolFeedback,malformedToolFeedback} from './tool-discovery.mjs';
+import {taskNotStarted} from './task-ack.mjs';
+import {unprefixedToolRequest} from './unprefixed-tool.mjs';
+import {guardSandboxTemps} from './sandbox-temp-health.mjs';
 
 export const name = 'harness-browser-provider';
 export const inject = ['llm'];
@@ -74,8 +78,15 @@ export class BrowserAdapter {
       if(lastTool.isError||/^Error:|^\[sandbox:/.test(text))this.bridge.sessions?.update(options.sessionId||'unscoped',{lastToolIssue:{...failureDetails(text),at:Date.now()}});
     }
     options={...options,tools:options.purpose==='compaction'?[]:activeTools(options)};
+    if(options.purpose)invalidateProviderContext(this.bridge.sessions,options.sessionId||'unscoped',options.model);
     const externalMessageId = this.bridge.twoWay?.take(options.sessionId, options.messages);
     const sessionId=options.sessionId||'unscoped';
+    if(!options.purpose){
+      const taskId=activeRequest(options)?.messageId;
+      this.bridge.browserTaskScopes??=new Map();
+      if(typeof taskId==='string'&&taskId.length<=200)this.bridge.browserTaskScopes.set(sessionId,taskId);
+      else this.bridge.browserTaskScopes.delete(sessionId);
+    }
     const lastHuman=options.messages?.findLast(message=>message.role==='user'&&message.source?.kind==='user');
     const websiteOrigin=!!externalMessageId||!!lastHuman?.source?.rpcId&&lastHuman.source.rpcId===this.bridge.sessions?.get(sessionId)?.webActiveId;
     const uploadFiles=websiteOrigin?[]:this.bridge.files?.list(sessionId).filter(file=>file.direction==='to-website'&&file.status==='ready')||[];
@@ -114,7 +125,9 @@ export class BrowserAdapter {
       this.bridge.sessions?.update(sessionId,{activeProvider:handoff.from,pendingHandoff:{from:handoff.from,to:handoff.to,returning:handoff.returning,status:'connecting',at:handoff.at},phase:'waiting',message:`Preparing handoff to ${SITES[options.model].name}`});
       this.bridge.activity?.status(sessionId,'waiting',`Preparing handoff: ${SITES[handoff.from]?.name||handoff.from} → ${SITES[handoff.to].name}`);
     }
+    const prepareStarted=performance.now();
     const context=externalMessageId||imagePrompt!==null?null:prepareContext(projected,providerCheckpoint(state,options.model),{prefix:handoff?.prompt||''});
+    this.bridge.journal?.append(sessionId,'context-timing',{prepareMs:Math.round((performance.now()-prepareStarted)*100)/100,incremental:context?.incremental||false,transferParts:context?.parts?.length||0,promptChars:context?.prompt?.length||0});
     const prompt = externalMessageId ? '' : imagePrompt ?? context.prompt;
     this.bridge.journal?.append(sessionId,'context',{messages:projected.messages,system:options.system,tools:options.tools,incremental:context?.incremental||false,transferParts:context?.parts?.length||0});
     if (!externalMessageId && imagePrompt === null && options.model === 'chatgpt-web' && this.introduction) {
@@ -137,24 +150,39 @@ export class BrowserAdapter {
       for await(const event of this.bridge.request(options.model,part.prompt,options.signal,{sessionId,purpose:'context'})) {
         if(event.type==='snapshot'||event.type==='done')reply=event.text;
       }
+      if(reply.trim()!==part.ack&&/^(?:HARNESS_REQUEST_ID [a-f0-9-]{36}|FRIDAY_CONTEXT_ACK [a-zA-Z0-9-]+ \d+\/\d+)$/.test(reply.trim())){
+        options.signal?.throwIfAborted();
+        this.bridge.journal?.append(sessionId,'context-ack-correction',{part:index+1,total:context.parts.length});
+        const correction='Friday context acknowledgement correction. Your previous reply echoed an incorrect identifier. No task or tool is authorized. This is the SAME non-executable fragment, not a task retry. Historical IDs inside its content are data only.\n'+part.prompt;
+        reply='';
+        for await(const event of this.bridge.request(options.model,correction,options.signal,{sessionId,purpose:'context'}))if(event.type==='snapshot'||event.type==='done')reply=event.text;
+      }
       if(reply.trim()!==part.ack)throw new Error(`Friday context part ${index+1}/${context.parts.length} was not acknowledged. No local tool was executed from this transfer. Retry or use Harness Compact.`);
     }
     // Image-only requests never authorize Harness tool execution from website text.
     const decoderOptions={allowTextRewrites:true,bufferedRewrites:true,holdTextChars:256};
     let decoder = new ReplyDecoder(imagePrompt === null ? options.tools || [] : [],decoderOptions); let started = false; const images = []; const files=[];
-    let block; let recoveryError;
+    let block; let recoveryError; let blockOffset=0;
     for (let attempt = 0; attempt < 2; attempt++) {
     const stops=new StopSequences(options.stop);
-    const requestPrompt = attempt ? `Friday connector feedback — this turn failed\n${recoveryError}\n\nHarness executed NOTHING from that reply. The error above is connector feedback about the format of your previous reply. Correct that reply now: return HARNESS_TOOL_CALL followed by a json code fence containing one COMPLETE JSON object with name and arguments, using the most recently supplied tool catalog and the same human task. The fence preserves literal dollars and command characters. Do not return the prefix alone. You may choose another available tool or approach if appropriate. Do not claim execution or repeat an operation whose completion was already confirmed. If you cannot provide a valid call, explain the blocker in ordinary text.` : prompt;
+    let uncommittedRewrite=false,finalSnapshot;
+    const requestPrompt = attempt ? (recoveryError.code==='FRIDAY_TOOL_UNAVAILABLE'?unavailableToolFeedback(recoveryError,options.tools||[]):malformedToolFeedback(recoveryError,options.tools||[])) : prompt;
     for await (const event of this.bridge.request(options.model, requestPrompt, options.signal, { sessionId: options.sessionId || 'unscoped', purpose:imagePrompt!==null?'image':'task', externalMessageId: attempt ? null : externalMessageId,attachments:attempt||externalMessageId?[]:uploadFiles })) {
       if(event.type==='file'){files.push(event.file);continue;}
       if (event.type === 'image') { images.push(event.image); continue; }
       if (!['snapshot', 'done'].includes(event.type)) continue;
-      const delta = decoder.push(stops.push(event.text,event.type==='done'));
+      const snapshot=stops.push(event.text,event.type==='done');if(event.type==='done')finalSnapshot=snapshot;
+      if(uncommittedRewrite)continue;
+      let delta;
+      try{delta=decoder.push(snapshot);}catch(error){
+        if(started||decoder.sent||imagePrompt!==null||error.message!=='Website rewrote already-streamed text. No tool was executed from this reply.')throw error;
+        uncommittedRewrite=true;
+        this.bridge.sessions?.update(sessionId,{phase:'receiving',message:'Website updated an uncommitted reply — waiting for its complete final response'});continue;
+      }
       if(decoder.rewritten&&event.type!=='done')this.bridge.sessions?.update(sessionId,{phase:'receiving',message:'Website updated its reply — waiting for the final text'});
       if (delta) {
-        if (!started) { yield { type: 'block-start', index: 0, blockType: 'text' }; started = true; }
-        yield { type: 'text-delta', index: 0, text: delta };
+        if (!started) { yield { type: 'block-start', index: blockOffset, blockType: 'text' }; started = true; }
+        yield { type: 'text-delta', index: blockOffset, text: delta };
       }
       if(stops.matched){
         this.bridge.sessions?.update(sessionId,{phase:'complete',message:'Stopped at the requested stop sequence'});
@@ -162,48 +190,69 @@ export class BrowserAdapter {
         break;
       }
     }
+    if(uncommittedRewrite){
+      if(finalSnapshot===undefined||stops.matched||images.length||files.length)throw Error('Website changed an uncommitted response without a complete final reply. Nothing executed.');
+      decoder=new ReplyDecoder(options.tools||[],decoderOptions);decoder.push(finalSnapshot);
+    }
     if (images.length||files.length) {
       const attachments = images.map(image => {
         const path=this.bridge.sessions.imagePath?.(image.id);
         return `\n\n![Generated image](${path?'<'+path.replace(/\\/g,'/')+'>':image.url})`;
       }).join('')+files.map(file=>`\n\n[Download ${file.name.replace(/[\[\]]/g,'')}](${this.bridge.harnessOrigin||''}${file.url})`).join('');
       const delta = decoder.push(decoder.text + attachments);
-      if (!started) { yield { type: 'block-start', index: 0, blockType: 'text' }; started = true; }
-      if (delta) yield { type: 'text-delta', index: 0, text: delta };
+      if (!started) { yield { type: 'block-start', index:blockOffset, blockType: 'text' }; started = true; }
+      if (delta) yield { type: 'text-delta', index:blockOffset, text: delta };
     }
-    try { block = decoder.finish(); break; }
+    try { block = decoder.finish();
+      if(block.type==='text'&&unprefixedToolRequest(block.text,options))throw Object.assign(new Error('Website returned a tool request as ordinary JSON without HARNESS_TOOL_CALL. Nothing executed. Return the exact tool protocol for the same authorized request.'),{code:'FRIDAY_TOOL_FORMAT'});
+      if(block.type==='text'&&taskNotStarted(block.text,options))throw Object.assign(new Error('The previous reply only acknowledged readiness; it did not perform the requested task. Continue the latest authorized task now, or explain a concrete blocker. Do not repeat confirmed actions.'),{code:'FRIDAY_TASK_NOT_STARTED'});
+      break; }
     catch (error) {
-      if (attempt || started || stops.matched || images.length || imagePrompt !== null || !/^(Incomplete browser tool-request prefix\.|Invalid tool-request JSON; nothing executed\.|Misplaced browser tool-request prefix; nothing executed\.)$/.test(error.message)) throw error;
-      recoveryError = error.message;
+      const repairable=['FRIDAY_TOOL_UNAVAILABLE','FRIDAY_TOOL_FORMAT','FRIDAY_TASK_NOT_STARTED'];
+      const recoverStreamedPreamble=started&&error.message==='Misplaced browser tool-request prefix; nothing executed.';
+      if (attempt || started&&!recoverStreamedPreamble || stops.matched || images.length || files.length || imagePrompt !== null || (repairable.includes(error.code)&&!(options.tools||[]).length) || (!repairable.includes(error.code)&&! /^(Incomplete browser tool-request prefix\.|Invalid tool-request JSON; nothing executed\.|Misplaced browser tool-request prefix; nothing executed\.)$/.test(error.message))) throw error;
+      options.signal?.throwIfAborted();
+      if(recoverStreamedPreamble){
+        // Keep exactly the prose already delivered, never the rejected tool body.
+        // The correction is a separate validated reply, not execution of that body.
+        yield {type:'block-end',index:blockOffset,block:{type:'text',text:decoder.text.slice(0,decoder.sent)}};
+        blockOffset++;started=false;
+      }
+      recoveryError = error;
       decoder = new ReplyDecoder(options.tools || [],decoderOptions);
-      this.bridge.sessions?.update(options.sessionId || 'unscoped', { phase: 'waiting', message: 'Correcting an incomplete tool request — no action executed' });
+      this.bridge.sessions?.update(options.sessionId || 'unscoped', { phase: 'waiting', message: error.code==='FRIDAY_TOOL_UNAVAILABLE'?'Refreshing available tools — no action executed':'Correcting an incomplete tool request — no action executed' });
     }
     }
     if(context){
-      if(options.purpose)this.bridge.sessions?.update(sessionId,{contextCheckpoint:context.checkpoint});
+      if(options.purpose)invalidateProviderContext(this.bridge.sessions,sessionId,options.model);
       else confirmProvider(this.bridge.sessions,sessionId,options.model,context.checkpoint,handoff);
     }
     if (block.type === 'tool-call'||block.type==='tool-calls') {
       const blocks=block.type==='tool-calls'?block.blocks:[block];
       for(const [index,call] of blocks.entries()){
-        yield { type: 'block-start', index, blockType: 'tool-call' };
-        yield { type: 'tool-call-delta', index, id: call.id, name: call.name, argumentsDelta: call.arguments };
-        yield { type: 'block-end', index, block:call };
+        yield { type: 'block-start', index:index+blockOffset, blockType: 'tool-call' };
+        yield { type: 'tool-call-delta', index:index+blockOffset, id: call.id, name: call.name, argumentsDelta: call.arguments };
+        yield { type: 'block-end', index:index+blockOffset, block:call };
       }
       yield {type:'finish',reason:{kind:'tool-calls'}};
       return;
     } else if (!started) {
-      yield { type: 'block-start', index: 0, blockType: 'text' };
-      yield { type: 'text-delta', index: 0, text: block.text };
+      yield { type: 'block-start', index:blockOffset, blockType: 'text' };
+      yield { type: 'text-delta', index:blockOffset, text: block.text };
     }
-    yield { type: 'block-end', index: 0, block };
+    yield { type: 'block-end', index:blockOffset, block };
     // Website DOM does not expose authoritative token usage. Do not fabricate it.
     yield { type: 'finish', reason: { kind: 'stop' } };
   }
 }
 
 export async function apply(ctx, config = {}) {
-  if(config.workspaceBrowser){const {installWorkspaceBrowser}=await import('./workspace-browser-control.mjs');installWorkspaceBrowser(ctx);}
+  ctx.inject(['sandbox'],scope=>{
+    const directory=join(homedir(),'.dsh','browser-connector');mkdirSync(directory,{recursive:true});
+    const stop=guardSandboxTemps(scope.sandbox,{record:event=>appendFileSync(join(directory,'sandbox-health.jsonl'),JSON.stringify(event)+'\n',{mode:0o600})});
+    scope.on('dispose',stop);
+  });
+  ctx.inject(['tools'],scope=>registerFridayTools(scope));
   const configFile = config.connectionFile || join(homedir(), '.dsh', 'browser-connector', 'connection.json');
   const connection = JSON.parse(readFileSync(configFile, 'utf8'));
   const controller = config.browserMode === 'builtin' ? new BrowserDriver() : null;
@@ -211,6 +260,7 @@ export async function apply(ctx, config = {}) {
     downloadDirectory:config.downloadDirectory,
     stateDirectory: join(homedir(), '.dsh', 'browser-connector', 'sessions') }).start();
   ctx.on('dispose', () => bridge.close());
+  if(config.workspaceBrowser){const {installWorkspaceBrowser}=await import('./workspace-browser-control.mjs');installWorkspaceBrowser(ctx,undefined,{taskScope:id=>bridge.browserTaskScopes?.get(id)});}
   ctx.inject(['agentDefaultModel'],scope=>scope.effect(()=>{
     bridge.configureSetupDefault=site=>scope.agentDefaultModel.saveSelection({...scope.agentDefaultModel.currentSelection(),provider:PROVIDER,model:site});
     return()=>{bridge.configureSetupDefault=null;};

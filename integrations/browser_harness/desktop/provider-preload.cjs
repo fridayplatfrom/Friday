@@ -1,7 +1,7 @@
 // This preload and the existing connector run only in Electron's isolated world.
 // No bridge token, Node API, or IPC function is exposed to website JavaScript.
 const {ipcRenderer}=require('electron');
-if(process.isMainFrame&&['chatgpt.com','gemini.google.com','chat.deepseek.com','www.kimi.ai','www.kimi.com','kimi.com'].includes(location.hostname)){
+if(process.isMainFrame&&["chatgpt.com","chat.deepseek.com","gemini.google.com","www.kimi.ai","www.kimi.com","kimi.com","claude.ai","grok.com","chat.qwen.ai","chat.mistral.ai","chat.z.ai","agent.minimax.io","www.meta.ai","meta.ai","copilot.com","copilot.microsoft.com","www.perplexity.ai","perplexity.ai"].includes(location.hostname)){
   const listeners=[];
   const nativeStorage=globalThis.sessionStorage;
   const initial=ipcRenderer.sendSync('friday-receipts',{action:'read'});
@@ -15,6 +15,21 @@ if(process.isMainFrame&&['chatgpt.com','gemini.google.com','chat.deepseek.com','
   }};
   Object.defineProperty(globalThis,'sessionStorage',{value:storage});
   globalThis.chrome={runtime:{sendMessage:message=>ipcRenderer.invoke('friday-page-message',message),onMessage:{addListener:fn=>listeners.push(fn)}}};
+  globalThis.FridayDesktopFill=async(id,element,text)=>{
+    if(!element?.isConnected||!element.isContentEditable||typeof text!=='string')throw Error('Provider editor changed. Nothing submitted.');
+    element.focus();
+    const range=document.createRange();range.selectNodeContents(element);
+    const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+    // A concealed WebContents may not report document focus until the owned
+    // host inserts text. The host restores the prior focused view afterward.
+    if(!element.isConnected)throw Error('Provider editor changed. Nothing submitted.');
+    const targetKey=crypto.randomUUID();element.setAttribute('data-friday-insert-target',targetKey);
+    let result;
+    try{result=await ipcRenderer.invoke('friday-editor-insert',{id,text,targetKey});}
+    finally{if(element.getAttribute('data-friday-insert-target')===targetKey)element.removeAttribute('data-friday-insert-target');}
+    if(!result?.ok)throw Error('Provider editor insertion was not admitted. Nothing submitted.');
+    return result;
+  };
   globalThis.FridayDesktopSubmit=async(id,button)=>{
     if(!button?.isConnected||button.disabled||button.getAttribute('aria-disabled')==='true')throw Error('Send control is unavailable. Nothing was sent.');
     const r=button.getBoundingClientRect();

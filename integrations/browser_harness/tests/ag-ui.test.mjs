@@ -12,6 +12,27 @@ import {EventSchema} from '@ag-ui/core/schemas';
 import {BrowserBridge} from '../bridge.mjs';
 import {modelsHandler} from '../models-route.mjs';
 import {observeRun} from '../ag-ui-client.mjs';
+test('a run finishing during an asynchronous replay scan still delivers its terminal event',async()=>{
+ const bridge=new BrowserBridge({token:'synthetic-long-token-for-terminal-race'});bridge.sessions.update('race',{});const a=bridge.agui,r=a.create('race');
+ const original=a.recordsSince.bind(a);let first=true;
+ a.recordsSince=async(...args)=>{const batch=await original(...args);if(first){first=false;a.emit('race',r.runId,{type:'RUN_FINISHED',threadId:'race',runId:r.runId});}return batch;};
+ let body='';const res={destroyed:false,writeHead(){},flushHeaders(){},write(text){body+=text;return true;},end(){}};
+ await a.serve({},res,'race',r.runId,0);assert.match(body,/RUN_FINISHED/);
+});
+
+test('stream cursors replay older disk events once, then poll only recent memory including other chats',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'friday-agui-cursor-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const bridge=new BrowserBridge({token:'test-only-token-with-enough-characters-0000',stateDirectory:dir});
+ const agui=bridge.agui;bridge.sessions.update('one',{});bridge.sessions.update('two',{});
+ const run=agui.create('one');const other=agui.create('two');agui.journal.maxMemoryEvents=3;
+ for(let n=0;n<10;n++)agui.emit('one',run.runId,{type:'CUSTOM',name:'fixture',value:n});
+ const replay=await agui.recordsSince('one',run.runId,0);assert.deepEqual(replay.records,agui.records('one',run.runId));
+ agui.journal.listAsync=()=>{throw Error('A current stream must not reread the archive');};
+ agui.emit('two',other.runId,{type:'CUSTOM',name:'other',value:1});
+ const idle=await agui.recordsSince('one',run.runId,replay.through);assert.equal(idle.records.length,0);assert.ok(idle.through>replay.through);
+ agui.emit('one',run.runId,{type:'CUSTOM',name:'fixture',value:11});
+ const fresh=await agui.recordsSince('one',run.runId,idle.through);assert.equal(fresh.records.length,1);assert.equal(fresh.records[0].data.event.value,11);
+});
 
 async function fixture(t,{directory,scenario}={}){
  const bridge=new BrowserBridge({token:'test-only-token-with-enough-characters-0000',stateDirectory:directory});

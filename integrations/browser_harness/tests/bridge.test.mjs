@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserBridge } from '../bridge.mjs';
 import { BrowserAdapter } from '../index.mjs';
 import { TOOL_PREFIX } from '../protocol.mjs';
+import {PROVIDERS} from '../providers.mjs';
 
 const token = 'test-local-pairing-token-01234567890123456789';
 async function fixture(t, options = {}) {
@@ -18,6 +19,29 @@ async function fixture(t, options = {}) {
   return { bridge, request, poll };
 }
 const collect = async iterable => { const chunks = []; for await (const chunk of iterable) chunks.push(chunk); return chunks; };
+
+test('real request lifecycle records numeric latency stages once without exposing request data in metrics',async t=>{
+ let clock=100;
+ const controller={isConnected:()=>true,status:()=>({connected:true}),async close(){},async run(_job,emit){
+  clock=120;emit({type:'submitted',turnKey:'private-turn'});
+  clock=160;emit({type:'snapshot',text:'PRIVATE_REPLY'});
+  clock=180;emit({type:'done',text:'PRIVATE_REPLY'});
+ }};
+ const {bridge}=await fixture(t,{controller,now:()=>clock});
+ await collect(bridge.request('chatgpt-web','PRIVATE_PROMPT',undefined,{sessionId:'private-session'}));
+ const spans=bridge.journal.events.filter(e=>e.type==='request-timing');assert.equal(spans.length,1);
+ assert.equal(spans[0].data.acceptanceMs,20);assert.equal(spans[0].data.acceptedToFirstReplyMs,40);assert.equal(spans[0].data.totalMs,80);
+ const status=bridge.uiStatus();assert.equal(status.metrics.stages.totalMs.mean,80);assert.doesNotMatch(JSON.stringify(status.metrics),/PRIVATE|private-/);
+});
+
+test('neutral new-tab document is public but exposes no bridge controls or state',async t=>{
+ const {bridge}=await fixture(t),base=`http://127.0.0.1:${bridge.port}`;
+ const blank=await fetch(base+'/browser-blank');assert.equal(blank.status,200);
+ assert.match(blank.headers.get('content-security-policy'),/default-src 'none'/);
+ const html=await blank.text();assert.match(html,/<title>New tab<\/title>/);assert.doesNotMatch(html,/example\.com|script|token|iframe/);
+ assert.equal((await fetch(base+'/status')).status,401);
+ assert.equal((await fetch(base+'/browser-blank',{method:'POST',body:'{}'})).status,401);
+});
 
 test('native planning and goal tools retain their schemas and return calls to Harness for execution',async t=>{
  const {bridge,request,poll}=await fixture(t);
@@ -261,10 +285,10 @@ test('only enabled sites receive queued requests; unknown models fail', async t 
 
 test('catalog limits image input to the implemented ChatGPT route', async t => {
   const { bridge } = await fixture(t); const adapter = new BrowserAdapter(bridge, { introduction: false });
-  const models = await adapter.listModels('browser-web'); assert.equal(models.length, 4);
+  const models = await adapter.listModels('browser-web'); assert.equal(models.length, Object.keys(PROVIDERS).length);
   assert.deepEqual(models.find(model=>model.id==='chatgpt-web').inputModalities,['text','image']);
   assert.ok(models.filter(model=>model.id!=='chatgpt-web').every(model=>model.inputModalities.join()==='text'));
-  assert.deepEqual(models.map(model=>model.name),['ChatGPT','DeepSeek','Gemini','Kimi']);
+  assert.deepEqual(models.map(model=>model.name),Object.values(PROVIDERS).map(p=>p.name));
   await assert.rejects(adapter.resolveModel('browser-web', 'not-a-model'), /Unknown/);
 });
 
@@ -307,4 +331,42 @@ test('format correction is bounded and never retries an unknown tool', async t =
   const { commands: [job] } = await poll();
   await request('/event', { id: job.id, type: 'done', text: TOOL_PREFIX + '{"name":"unknown","arguments":{}}' });
   await unknownRejected; assert.deepEqual((await poll()).commands, []);
+});
+
+test('invalid tool fields get one correction and no part of a rejected batch executes',async t=>{
+ const {bridge,request,poll}=await fixture(t);
+ const result=collect(new BrowserAdapter(bridge,{introduction:false}).stream({model:'chatgpt-web',tools:[{name:'write'}],messages:[]}));
+ const first=await nextCommand(poll);
+ await request('/event',{id:first.id,type:'done',text:TOOL_PREFIX+JSON.stringify([{name:'write',arguments:{path:'first'}},{name:'write',arguments:{path:'second'},id:'not-allowed'}])});
+ const repair=await nextCommand(poll);assert.match(repair.prompt,/executed NOTHING/);assert.match(repair.prompt,/ONLY the keys name/);
+ await request('/event',{id:repair.id,type:'done',text:TOOL_PREFIX+JSON.stringify({name:'write',arguments:{path:'corrected'}})});
+ const chunks=await result,blocks=chunks.filter(c=>c.type==='block-end');assert.equal(blocks.length,1);assert.equal(JSON.parse(blocks[0].block.arguments).path,'corrected');
+ const repeated=collect(new BrowserAdapter(bridge,{introduction:false}).stream({model:'chatgpt-web',tools:[{name:'write'}],messages:[]}));
+ const rejected=assert.rejects(repeated,/Invalid tool-request fields/);
+ for(let i=0;i<2;i++){const job=await nextCommand(poll);await request('/event',{id:job.id,type:'done',text:TOOL_PREFIX+JSON.stringify({tool_calls:[]})});}
+ await rejected;assert.equal(bridge.jobs.size,0);
+});
+
+test('an unstarted readiness acknowledgement gets one bounded continuation, never a task replay',async t=>{
+ const {request,poll,bridge}=await fixture(t);const options={model:'chatgpt-web',tools:[{name:'read'}],messages:[{role:'user',content:[{type:'text',text:'Implement the dashboard now.'}]}]};
+ const result=collect(new BrowserAdapter(bridge,{introduction:false}).stream(options));let job=await nextCommand(poll);await request('/event',{id:job.id,type:'done',text:'I’m ready to implement the dashboard.'});
+ job=await nextCommand(poll);assert.match(job.prompt,/did not perform the requested task/);assert.match(job.prompt,/Do not repeat confirmed actions/);
+ await request('/event',{id:job.id,type:'done',text:TOOL_PREFIX+JSON.stringify({name:'read',arguments:{}})});const chunks=await result;assert.equal(chunks.filter(c=>c.type==='block-end').length,1);assert.equal(chunks.at(-1).reason.kind,'tool-calls');
+});
+
+test('transient tool DOM remounts before any output commit use only the complete final call, without another prompt',async t=>{
+ const {bridge,request,poll}=await fixture(t);const result=collect(new BrowserAdapter(bridge,{introduction:false}).stream({model:'chatgpt-web',tools:[{name:'write'}],messages:[]}));const job=await nextCommand(poll);
+ await request('/event',{id:job.id,type:'snapshot',text:TOOL_PREFIX+'```json\n{"name":"write","arguments":'});
+ await request('/event',{id:job.id,type:'snapshot',text:'{"name":"write","arguments":{"path":"transient"}}'});
+ await request('/event',{id:job.id,type:'done',text:TOOL_PREFIX+'```json\n{"name":"write","arguments":{"path":"final"}}\n```'});
+ const chunks=await result;assert.equal(chunks.filter(c=>c.type==='block-end').length,1);assert.equal(chunks.some(c=>c.type==='text-delta'),false);assert.equal(JSON.parse(chunks.find(c=>c.type==='block-end').block.arguments).path,'final');assert.equal(bridge.jobs.size,0);assert.deepEqual((await poll()).commands,[]);
+});
+
+test('long streamed prose is closed before a separate correction; rejected arguments never execute',async t=>{
+ const {bridge,request,poll}=await fixture(t);const result=collect(new BrowserAdapter(bridge,{introduction:false}).stream({model:'chatgpt-web',tools:[{name:'read'}],messages:[]}));
+ const first=await nextCommand(poll),prose='I am checking the current local state before proceeding. '.repeat(8);
+ await request('/event',{id:first.id,type:'snapshot',text:prose});
+ await request('/event',{id:first.id,type:'done',text:prose+'\n'+TOOL_PREFIX+JSON.stringify({name:'read',arguments:{path:'rejected'}})});
+ const repair=await nextCommand(poll);await request('/event',{id:repair.id,type:'done',text:TOOL_PREFIX+JSON.stringify({name:'read',arguments:{path:'corrected'}})});
+ const chunks=await result,ends=chunks.filter(c=>c.type==='block-end');assert.equal(ends.length,2);assert.equal(ends[0].index,0);assert.equal(ends[0].block.text,prose);assert.equal(ends[1].index,1);assert.equal(JSON.parse(ends[1].block.arguments).path,'corrected');assert.equal(chunks.filter(c=>c.type==='tool-call-delta').length,1);assert.equal(chunks.filter(c=>c.type==='text-delta').map(c=>c.text).join(''),prose);
 });

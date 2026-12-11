@@ -1,7 +1,8 @@
 const enabled = document.querySelector('#enabled');
 for(const provider of Object.values(globalThis.FridayProviderCatalog)){
  const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.name='site';input.value=provider.id;
- label.append(input,document.createTextNode(' '+provider.name+(provider.backup?' — backup, experimental':provider.experimental?' — experimental':'')));document.querySelector('#providers').append(label);
+ const icon=document.createElement('span');icon.innerHTML='<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'+(globalThis.FridayProviderMarks?.[provider.id]||'')+'</svg>';label.style.cssText='display:flex;align-items:center;gap:8px';
+ label.append(input,icon,document.createTextNode(provider.name+(provider.backup?' — backup, experimental':provider.experimental?' — experimental':'')));document.querySelector('#providers').append(label);
 }
 const sites = [...document.querySelectorAll('[name="site"]')];
 const status = document.querySelector('#status');

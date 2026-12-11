@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "Friday - AI harness",
+  "short_name": "Friday",
+  "version": "1.1.1",
+  "minimum_chrome_version": "116",
+  "description": "Run browser tasks with your chosen AI model. Queue work, capture and annotate pages, and organize results in Friday.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "scripting",
+    "sidePanel",
+    "activeTab",
+    "alarms",
+    "webNavigation",
+    "debugger",
+    "contextMenus"
+  ],
+  "optional_permissions": [
+    "downloads",
+    "identity"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "worker.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open Friday",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "128": "icons/128.png"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; frame-src 'self' blob:"
+  }
+}

@@ -1,0 +1,2 @@
+document.getElementById('search').addEventListener('submit',event=>{event.preventDefault();location.href='https://www.google.com/search?q='+encodeURIComponent(document.getElementById('query').value);});
+document.getElementById('open-panel').addEventListener('click',async()=>{try{const win=await chrome.windows.getCurrent();await chrome.sidePanel.open({windowId:win.id});}catch(error){document.querySelector('.home-inner p').textContent=error.message;}});

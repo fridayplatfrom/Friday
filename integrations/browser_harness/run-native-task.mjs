@@ -5,12 +5,15 @@ import {join,resolve} from 'node:path';
 import {homedir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {HttpAgent} from '@ag-ui/client';
+import {PROVIDERS} from './providers.mjs';
 
 const [threadId,briefPath,expectedSite='kimi-web']=process.argv.slice(2);
-if(!['kimi-web','gemini-web','deepseek-web','chatgpt-web'].includes(expectedSite))throw new Error('Unknown expected website provider. Select it in the native Friday model selector first.');
+if(!Object.hasOwn(PROVIDERS,expectedSite))throw new Error('Unknown expected website provider. Select it in the native Friday model selector first.');
 if(!threadId||!briefPath)throw new Error('Supply a native Friday session ID and a task brief file.');
 const prompt=fs.readFileSync(resolve(briefPath),'utf8');
-if(!prompt.trim()||prompt.length>20000)throw new Error('Expected a nonempty task brief under 20,000 characters.');
+const largeFixture=process.argv.includes('--large-context-fixture');
+if(largeFixture&&!prompt.startsWith('Friday synthetic large-context acceptance.'))throw new Error('Large mode requires the explicit synthetic acceptance fixture.');
+if(!prompt.trim()||prompt.length>(largeFixture?160000:20000))throw new Error('Task brief exceeds the operator runner budget.');
 const logs=join(homedir(),'.dsh/logs');
 const latest=fs.readdirSync(logs).filter(n=>/^browser-.*\.out\.log$/.test(n)).sort((a,b)=>fs.statSync(join(logs,b)).mtimeMs-fs.statSync(join(logs,a)).mtimeMs)[0];
 if(!latest)throw new Error('Friday server log is unavailable.');

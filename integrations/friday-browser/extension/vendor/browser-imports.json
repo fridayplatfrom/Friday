@@ -1,0 +1,60 @@
+{
+  "protocol": [
+    [
+      "'node:crypto'",
+      "'../crypto-adapter.mjs'"
+    ],
+    [
+      "'./providers.mjs'",
+      "'./providers.browser.mjs'"
+    ]
+  ],
+  "providers": [
+    [
+      "'./extension/provider-catalog.js'",
+      "'./provider-catalog.js'"
+    ]
+  ],
+  "context": [
+    [
+      "import { digest } from './file-store.mjs';",
+      "import { digest, Buffer } from '../context-platform.mjs';"
+    ],
+    [
+      "'./protocol.mjs'",
+      "'./protocol.browser.mjs'"
+    ],
+    [
+      "'./tool-discovery.mjs'",
+      "'./tool-discovery.browser.mjs'"
+    ]
+  ],
+  "handoff": [
+    [
+      "'./protocol.mjs'",
+      "'./protocol.browser.mjs'"
+    ]
+  ],
+  "session-store": [
+    [
+      "'node:fs'",
+      "'../no-filesystem.mjs'"
+    ],
+    [
+      "'node:path'",
+      "'../no-filesystem.mjs'"
+    ],
+    [
+      "'node:crypto'",
+      "'../crypto-adapter.mjs'"
+    ],
+    [
+      "'./protocol.mjs'",
+      "'./protocol.browser.mjs'"
+    ],
+    [
+      "'./providers.mjs'",
+      "'./providers.browser.mjs'"
+    ]
+  ]
+}

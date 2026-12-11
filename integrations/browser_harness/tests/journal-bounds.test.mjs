@@ -6,6 +6,15 @@ import {join} from 'node:path';
 import {DeliveryJournal} from '../journal.mjs';
 const directory=t=>{const path=mkdtempSync(join(tmpdir(),'friday-journal-'));t.after(()=>rmSync(path,{recursive:true,force:true}));return path;};
 
+test('full diagnostic archive reads yield to connection heartbeats and preserve cursor/order',async t=>{
+ const journal=new DeliveryJournal(directory(t),{maxMemoryEvents:3});
+ for(let i=0;i<200;i++)journal.append(i%2?'other':'one','reply',{text:'🐾'.repeat(1000)});
+ let heartbeat=false;setImmediate(()=>{heartbeat=true;});
+ const result=await journal.listAsync('one',{after:50});assert.equal(heartbeat,true);
+ assert.deepEqual(result,journal.list('one').filter(e=>e.seq>50));assert.ok(result.length>journal.events.length);
+ await assert.rejects(journal.listAsync('one',{after:-1}),/cursor/);
+});
+
 test('bounded journal memory preserves full disk history, interrupted identities and monotonic sequence across restarts',t=>{
  const dir=directory(t);let journal=new DeliveryJournal(dir,{maxMemoryEvents:3,maxMemoryBytes:26000});
  journal.append('old','request',{id:'unfinished',prompt:'Keep this 🐾 original'});

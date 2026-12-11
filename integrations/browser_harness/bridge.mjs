@@ -11,7 +11,7 @@ import { DeliveryJournal } from './journal.mjs';
 import { homedir } from 'node:os';
 import { importBrowserDownload } from './download-import.mjs';
 import { ImageJobs } from './image-jobs.mjs';
-import {BACKEND_VERSION,recentMetrics} from './diagnostics.mjs';
+import {BACKEND_VERSION,recentMetrics,requestTiming} from './diagnostics.mjs';
 import {Activity} from './activity.mjs';
 import {FridayAGUI} from './ag-ui.mjs';
 import {publicProvider,PROVIDERS,providerProbe} from './providers.mjs';
@@ -68,6 +68,13 @@ export class BrowserBridge {
   async handle(req, res) {
     if (req.headers.host !== `127.0.0.1:${this.port}`) return this.json(res, 403, { error: 'Loopback Host required.' });
     const path = new URL(req.url, `http://127.0.0.1:${this.port}`).pathname;
+    // A neutral initial document for the native Browser's HTTP-only address
+    // parser. It exposes no bridge state and never contacts an external site.
+    if (req.method === 'GET' && path === '/browser-blank') {
+      res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',
+        'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'});
+      return res.end('<!doctype html><html><head><title>New tab</title><style>html{background:#202023;color-scheme:dark}</style></head><body></body></html>');
+    }
     // A webpage cannot pair with the bridge or read its jobs. Only the extension
     // and local authenticated clients can access it. Never allow website CORS.
     const origin = req.headers.origin;
@@ -170,6 +177,7 @@ export class BrowserBridge {
             job.claimed=true;this.record(job,{type:'error',message:'Reload Friday v0.4.0 or newer before uploading files. Attachments remain saved; no prompt was sent.'});continue;
           }
           job.claimed = true;
+          job.dispatchedAt ??= this.now();
           job.lastDispatchAt=Date.now();
           this.journal.append(job.sessionId,'dispatched',{id:job.id});
           commands.push({ id: job.id, resume:recovering, purpose:job.site==='kimi-web'?'task':job.purpose,site: job.site, sessionId: job.sessionId, conversationUrl:this.sessions.get(job.sessionId)?.pairs?.[job.site]?.url||null,prompt: job.prompt, attachments:job.attachments, url: SITES[job.site].url, timeoutMs: job.timeoutMs,
@@ -256,10 +264,11 @@ export class BrowserBridge {
     }
     if(event.type==='submitted'){
       job.submitted=true;
+      job.submittedAt ??= this.now();
       this.journal.append(job.sessionId,'submitted',{id:job.id,turnKey:event.turnKey||null});
       if(job.attachments.length)this.files.mark(job.attachments.map(file=>file.id),job.sessionId,'delivered');
       this.sessions.update(job.sessionId,{phase:'receiving',message:'Website accepted the request — receiving its response'});
-      this.activity.status(job.sessionId,'receiving','ChatGPT accepted the request — receiving its response',job.id);return;
+      this.activity.status(job.sessionId,'receiving',`${SITES[job.site].name} accepted the request — receiving its response`,job.id);return;
     }
     if(event.type==='file'){
       if((job.fileCount||0)>=8)throw new Error('Output file limit reached.');
@@ -270,16 +279,16 @@ export class BrowserBridge {
       job.events.push({type:'file',file});return;
     }
     if (event.type === 'status') {
-      if (!['response-loading', 'receiving','uploading','reconnecting','executing'].includes(event.state)) throw new Error('Invalid website status.');
+      if (!['response-loading', 'receiving','uploading','reconnecting','executing','website-busy'].includes(event.state)) throw new Error('Invalid website status.');
       const now = this.now();
       if (event.state === 'response-loading') job.responseLoadingSince ??= now;
       else if (job.responseLoadingSince !== undefined) {
         job.responseLoadingPausedMs = (job.responseLoadingPausedMs || 0) + now - job.responseLoadingSince;
         delete job.responseLoadingSince;
       }
-      this.sessions.update(job.sessionId, { phase: event.state==='response-loading'?'waiting':event.state, message: event.state === 'response-loading'
-        ? 'Response couldn’t load — waiting to load' : event.state==='uploading'?'Uploading attachments — waiting for website confirmation':event.state==='receiving'?'Response loaded — receiving reply':event.state==='reconnecting'?'Connecting to the paired website — waiting for its chat editor':event.state });
-      this.activity.status(job.sessionId,event.state==='response-loading'?'waiting':event.state,this.sessions.get(job.sessionId).message,job.id);
+      this.sessions.update(job.sessionId, { phase: ['response-loading','website-busy'].includes(event.state)?'waiting':event.state, message: event.state === 'response-loading'
+        ? 'Response couldn’t load — waiting to load' : event.state==='website-busy'?'Waiting for the website’s current reply to finish — nothing new submitted':event.state==='uploading'?'Uploading attachments — waiting for website confirmation':event.state==='receiving'?'Response loaded — receiving reply':event.state==='reconnecting'?'Connecting to the paired website — waiting for its chat editor':event.state });
+      this.activity.status(job.sessionId,['response-loading','website-busy'].includes(event.state)?'waiting':event.state,this.sessions.get(job.sessionId).message,job.id);
       return;
     }
     if (event.type === 'progress') {
@@ -320,6 +329,7 @@ export class BrowserBridge {
     if (event.type === 'error') {
       if (typeof event.message !== 'string' || event.message.length > 2000) throw new Error('Invalid error.');
     } else if (typeof event.text !== 'string' || event.text.length > 500000) throw new Error('Invalid response text.');
+    if((event.type==='snapshot'||event.type==='done')&&event.text?.trim())job.firstReplyAt ??= this.now();
     if (job.events.length >= 1000 || job.bytes + (event.text?.length || 0) > 16000000) throw new Error('Response update limit reached.');
     job.bytes += event.text?.length || 0; job.events.push(event);
     if(event.type!=='snapshot'||!job.lastJournalAt||Date.now()-job.lastJournalAt>1000){this.journal.append(job.sessionId,event.type==='done'?'complete':event.type==='error'?'failed':'reply',{id:job.id,text:event.text,message:event.message});job.lastJournalAt=Date.now();}
@@ -330,6 +340,7 @@ export class BrowserBridge {
     }
   }
   async *request(site, prompt, signal, { sessionId = 'unscoped', purpose = 'task', externalMessageId = null, attachments=[] } = {}) {
+    const queuedAt=this.now();
     if(attachments.length&&!PROVIDERS[site]?.capabilities.fileTransfer)throw new Error('File transfer is not verified for this provider. Choose ChatGPT for native attachments.');
     if (!Object.hasOwn(SITES, site)) throw new Error('Unknown browser website.');
     signal?.throwIfAborted();
@@ -364,7 +375,7 @@ export class BrowserBridge {
       if(typeof release!=='function')release=await release;
       admitted=true;
       signal?.throwIfAborted();
-      yield* this.runRequest(site,prompt,signal,{sessionId,purpose,externalMessageId,attachments});
+      yield* this.runRequest(site,prompt,signal,{sessionId,purpose,externalMessageId,attachments,queueMs:Math.max(0,this.now()-queuedAt)});
     } catch(error) {
       if(![...this.jobs.values()].some(job=>job.sessionId===sessionId)&&(!admitted||this.sessions.get(sessionId)?.phase==='queued')){
         this.sessions.update(sessionId,{phase:signal?.aborted?'cancelled':'error',queuePosition:null,message:String(error.message).slice(0,500)});
@@ -374,9 +385,10 @@ export class BrowserBridge {
       throw error;
     } finally {if(typeof release==='function')release();}
   }
-  async *runRequest(site,prompt,signal,{sessionId,purpose,externalMessageId,attachments}) {
+  async *runRequest(site,prompt,signal,{sessionId,purpose,externalMessageId,attachments,queueMs=0}) {
     if (this.controller && !this.controller.isConnected(site)) throw new Error('Open Settings → Models, open the website, then click Connect.');
     const job = { id: randomUUID(), site, sessionId, purpose,prompt, externalMessageId, attachments, createdAt:Date.now(), receipts:new Set(), events: [], claimed: false, terminal: false, bytes: 0, timeoutMs: this.timeoutMs };
+    job.timingStart=this.now();job.queueMs=queueMs;
     job.prompt=browserWirePrompt(site,prompt,job.id);
     this.journal.append(sessionId,'request',{id:job.id,site,prompt:job.prompt,purpose,externalMessageId,attachments});
     this.activity.ensure(sessionId);
@@ -393,6 +405,7 @@ export class BrowserBridge {
     let runner;
     if (this.controller) {
       job.claimed = true;
+      job.dispatchedAt=this.now();
       runner = Promise.resolve().then(() => this.controller.run(job, event => this.record(job, event), localAbort.signal))
         .catch(error => { if (!job.terminal) this.record(job, { type: 'error', message: String(error.message).slice(0, 1800) }); });
     }
@@ -419,6 +432,8 @@ export class BrowserBridge {
       this.activity.status(sessionId,signal?.aborted?'cancelled':'error',String(error.message).slice(0,500),job.id);
       throw error;
     } finally {
+      // Diagnostic-only numeric spans; never affect delivery or retry policy.
+      try{this.journal.append(sessionId,'request-timing',{id:job.id,...requestTiming(job,this.now())});}catch{}
       localAbort.abort(); signal?.removeEventListener('abort', abort);
       try { await runner; } finally { this.jobs.delete(job.id); }
     }

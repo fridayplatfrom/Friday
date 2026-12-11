@@ -21,6 +21,7 @@ const manager=new WorkspaceBrowserManager({root,origins:publicWeb?['*']:origins,
  nativeDesktop:true,
  launch:(_profile,workspace,lease)=>nativeTaskContext(chromium,{directory:workspace.state.state.directory,sessionId:lease?.sessionId}),
  upstream:(factory,directory)=>upstreamConnection(factory,configuration,directory)});
+await manager.restorePreviews();
 const discovery=await upstreamConnection(()=>{throw new Error('Discovery cannot launch a browser.');},configuration);
 const tools=await discovery.listTools();await discovery.close();
 const token=randomBytes(32).toString('hex');

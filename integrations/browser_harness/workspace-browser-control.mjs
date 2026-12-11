@@ -10,7 +10,7 @@ export async function browserControl(action,input,file=controlFile){
  const result=await response.json();if(!response.ok)throw new Error(result.error||'Workspace browser control failed.');return result;
 }
 /** Scope native tool dispatch; preserve the original Harness tool and its permissions. */
-export function installWorkspaceBrowser(ctx,control=browserControl){
+export function installWorkspaceBrowser(ctx,control=browserControl,{taskScope=()=>undefined}={}){
  let tail=Promise.resolve();
  ctx.on('tools/execute',async(exec,next)=>{
   if(!exec.name.startsWith('mcp__browser__'))return next();
@@ -21,7 +21,9 @@ export function installWorkspaceBrowser(ctx,control=browserControl){
   let attempted=false;
   try{
    exec.signal?.throwIfAborted();
-   attempted=true;await control('select',{directory,sessionId:exec.agent.session.id,id:exec.callId,tool:exec.name.slice('mcp__browser__'.length),digest:argumentDigest(exec.arguments)});
+   const taskId=taskScope(exec.agent.session.id);
+   const route=exec.agent.session.requestHeader?.()?.config;
+   attempted=true;await control('select',{directory,sessionId:exec.agent.session.id,id:exec.callId,tool:exec.name.slice('mcp__browser__'.length),digest:argumentDigest(exec.arguments),...(typeof taskId==='string'&&taskId.length>0&&taskId.length<=200?{taskId}:{}),...(route?.provider==='browser-web'&&route.model==='chatgpt-web'?{inlineImages:true}:{})});
    return await next();
   }finally{try{if(attempted)await control('release',{id:exec.callId});}finally{unlock();}}
  });

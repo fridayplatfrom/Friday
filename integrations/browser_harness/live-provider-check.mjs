@@ -1,7 +1,8 @@
 // Explicit synthetic acceptance runner, never loaded by production or npm test.
 import fs from 'node:fs';import {join} from 'node:path';import {homedir} from 'node:os';import {randomUUID} from 'node:crypto';import {setTimeout as delay} from 'node:timers/promises';
 import {HttpAgent} from '@ag-ui/client';
-const site=process.argv.find(a=>a.startsWith('--site='))?.slice(7)||'chatgpt-web';if(!['chatgpt-web','deepseek-web','gemini-web','kimi-web'].includes(site))throw new Error('Unsupported acceptance provider.');
+import {PROVIDERS} from './providers.mjs';
+const site=process.argv.find(a=>a.startsWith('--site='))?.slice(7)||'chatgpt-web';if(!Object.hasOwn(PROVIDERS,site))throw new Error('Unsupported acceptance provider.');
 const threadId=process.argv[2];if(!threadId)throw new Error('Supply the open synthetic Friday session.');
 const logs=join(homedir(),'.dsh/logs'),log=fs.readdirSync(logs).filter(n=>/^browser-.*\.out\.log$/.test(n)).sort((a,b)=>fs.statSync(join(logs,b)).mtimeMs-fs.statSync(join(logs,a)).mtimeMs)[0];
 const login=fs.readFileSync(join(logs,log),'utf8').match(/http:\/\/127\.0\.0\.1:3030\/\?token=[^\s]+/)?.[0];if(!login)throw new Error('Current owner login URL unavailable.');

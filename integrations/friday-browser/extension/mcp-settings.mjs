@@ -1,0 +1,15 @@
+import {oauthDialog} from './mcp-oauth.mjs';
+import {previewDialog} from './data-table.mjs';
+import {mcpEndpoint,mcpId} from './mcp-client.mjs';
+const el=(tag,text)=>{const node=document.createElement(tag);if(text)node.textContent=text;return node;};
+export async function openMcpSettings(request){
+ const content=el('section');content.className='mcp-settings';const list=el('div'),form=el('form'),status=el('p');status.setAttribute('role','status');
+ const fields={};for(const [key,title,type,placeholder] of [['id','Server ID','text','my-tools'],['name','Name','text','My tools'],['url','MCP endpoint','url','https://example.com/mcp'],['token','Access token (optional)','password','Kept for this browser session']]){const label=el('label',title),input=el('input');input.type=type;input.name=key;input.placeholder=placeholder;input.setAttribute('aria-label',title);input.maxLength=key==='token'?8192:key==='url'?2000:80;input.required=key!=='token';input.autocomplete='off';label.append(input);form.append(label);fields[key]=input;}
+ const save=el('button','Connect'),note=el('small','Streamable HTTP tools. Tokens stay in this browser session; reconnect after a browser restart or extension reload. Local command servers need an HTTP bridge.');save.type='submit';form.append(save,note);content.append(list,form,status);const dialog=previewDialog('Connected tools · MCP',content);
+ const perform=async fn=>{try{save.disabled=true;await fn();}catch(error){status.textContent=error.message;}finally{save.disabled=false;}};
+ async function refresh(){const servers=await request('mcp-list');list.replaceChildren();if(!servers.length)list.append(el('p','No tools connected.'));for(const server of servers){const row=el('article'),name=el('strong',server.name),url=el('small',server.url),test=el('button','Test'),remove=el('button','Disconnect');test.type=remove.type='button';test.onclick=()=>perform(async()=>{status.textContent='Discovering tools…';const result=await request('mcp-test',{id:server.id});status.textContent=result.tools.length+' tools available.';});remove.onclick=()=>perform(async()=>{await request('mcp-remove',{id:server.id});await refresh();status.textContent='Disconnected.';});const oauth=el('button','OAuth sign-in');oauth.type='button';oauth.onclick=()=>oauthDialog(server);row.append(name,url,test,oauth,remove);list.append(row);}}
+ form.onsubmit=event=>{event.preventDefault();let server;try{server={id:mcpId(fields.id.value.trim()),name:fields.name.value.trim(),url:mcpEndpoint(fields.url.value.trim()),token:fields.token.value};}catch(error){status.textContent=error.message;return;}
+  // Start Chrome's permission dialog directly in the user gesture.
+  const granted=chrome.permissions.request({origins:[new URL(server.url).origin+'/*']});void perform(async()=>{if(!await granted)throw Error('Server website access was not granted.');await request('mcp-save',{server});fields.token.value='';status.textContent='Connecting…';await refresh();const result=await request('mcp-test',{id:server.id});status.textContent='Connected · '+result.tools.length+' tools available.';form.reset();});
+ };await refresh();return dialog;
+}

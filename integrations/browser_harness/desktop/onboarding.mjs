@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
-export const setupSites=['chatgpt-web','gemini-web','deepseek-web','kimi-web'];
+import {desktopProviders} from './policy.mjs';
+export const setupSites=desktopProviders.map(p=>p.id);
 /** Existing data is an explicit migration boundary, not an invitation to reset setup. */
 export function initializeSetup(state,{existing=false,now=Date.now()}={}){
  if(!state.data.onboarding){state.data.onboarding={version:1,status:existing?'existing':'pending',updatedAt:now};state.save();}
@@ -9,8 +10,8 @@ export function initializeSetup(state,{existing=false,now=Date.now()}={}){
  return state.data.onboarding;
 }
 export class FirstRunSetup{
- constructor({state,existing,open,test,complete=async()=>{},disable=async()=>{},idle=()=>true,now=Date.now}){Object.assign(this,{state,open,test,complete,disable,idle,now});const setup=initializeSetup(state,{existing,now:now()});setup.providers??={};if(setup.site&&setup.test&&!setup.providers[setup.site])setup.providers[setup.site]={test:{...setup.test}};this.visible=setup.status==='pending';this.mode='setup';this.running=false;}
- snapshot(){return {...this.state.data.onboarding,visible:this.visible,mode:this.mode};}
+ constructor({state,existing,open,test,complete=async()=>{},disable=async()=>{},idle=()=>true,pageStatus=()=>null,retry=async()=>{},now=Date.now}){Object.assign(this,{state,open,test,complete,disable,idle,pageStatus,retry,now});const setup=initializeSetup(state,{existing,now:now()});setup.providers??={};if(setup.site&&setup.test&&!setup.providers[setup.site])setup.providers[setup.site]={test:{...setup.test}};this.visible=setup.status==='pending';this.mode='setup';this.running=false;}
+ snapshot(){return {...this.state.data.onboarding,visible:this.visible,mode:this.mode,page:this.pageStatus()};}
  save(){this.state.data.onboarding.updatedAt=this.now();this.state.save();return this.snapshot();}
  async action(input={}){
   const setup=this.state.data.onboarding;
@@ -23,6 +24,7 @@ export class FirstRunSetup{
    if(setup.site===input.site)return this.snapshot();
    await this.open(input.site);setup.site=input.site;setup.test=setup.providers[input.site]?.test||null;return this.save();
   }
+  if(input.action==='retry'){if(!this.visible||!setupSites.includes(setup.site))throw Error('Choose a provider first.');await this.retry(setup.site);return this.snapshot();}
   if(input.action==='test'){
    if(!this.visible||!setupSites.includes(setup.site))throw Error('Choose a provider first.');
    const id=randomUUID();setup.test={id,status:'running',startedAt:this.now()};this.running=true;this.save();

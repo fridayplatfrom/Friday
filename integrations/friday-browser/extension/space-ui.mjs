@@ -1,0 +1,31 @@
+import {folderLibrary} from './folders-ui.mjs';
+import {uploadFiles} from './uploads-ui.mjs';import {openLocalPreview} from './file-preview.mjs';import {showImage,formatBytes,downloadStatusLabel} from './chat-cards.mjs';
+import {openDrawingEditor} from './drawing-ui.mjs';
+import {MAX_CAPTURE_BYTES} from './capture-store.mjs';
+const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
+export async function drawSpace(container,{request,onAttach=()=>{},prompt=()=>'',onBusy=()=>{}}){
+ let folder='',query='',busy=false;const head=el('div'),title=el('h1','Space'),upload=el('button','Upload files'),uploadFolder=el('button','Upload folder'),newFolder=el('button','New folder'),search=el('input'),list=el('div'),status=el('p'),picker=el('input'),folders=el('select');head.className='space-toolbar';list.className='space-file-list';search.type='search';search.placeholder='Search files';search.setAttribute('aria-label','Search Space');picker.type='file';picker.multiple=true;picker.hidden=true;status.setAttribute('role','status');head.append(upload,uploadFolder,newFolder,folders,search);container.replaceChildren(head,list,status,picker);
+ const local=document.createElement('section');container.append(local);const state=(await request('state'));await folderLibrary(local,{owner:state.workspaceId||'personal',request,onBusy,onAttach,prompt});
+ const safe=async fn=>{try{status.textContent='';await fn();}catch(e){status.textContent=e.message;}};
+ const attachFile=async id=>{await request('files-attach',{id,prompt:prompt()});await onAttach();};
+ async function refresh(){const data=await request('space-list'),old=folder;folders.replaceChildren();const root=el('option','All files');root.value='';folders.append(root);for(const f of data.folders){const option=el('option',f.name);option.value=f.id;folders.append(option);}folder=old;folders.value=folder;list.replaceChildren();
+  for(const file of data.files.filter(f=>(!folder||f.folderId===folder)&&f.name.toLowerCase().includes(query.toLowerCase()))){const row=el('article');row.className='space-file';row.draggable=true;row.ondragstart=event=>event.dataTransfer.setData('application/x-friday-file',file.id);const name=el('strong',file.name),info=el('small',formatBytes(file.size)),attach=el('button','Attach'),preview=el('button','Preview'),download=el('button','Download'),move=el('select'),remove=el('button','Remove');for(const b of [attach,preview,download,remove])b.type='button';const bytes=async()=>{const value=await request('files-preview',{id:file.id}),blob=new Blob([Uint8Array.from(atob(value.data),c=>c.charCodeAt(0))],{type:value.mime});return new File([blob],value.name,{type:value.mime});};
+   attach.onclick=()=>safe(()=>attachFile(file.id));preview.onclick=()=>safe(async()=>{
+    if(!file.mime.startsWith('image/')){await openLocalPreview(await bytes());return;}
+    const value=await request('files-preview',{id:file.id});
+    const edit=file.mime==='image/png'&&file.size<=MAX_CAPTURE_BYTES?()=>openDrawingEditor(request,{file,attachFile}):undefined;
+    showImage('data:'+value.mime+';base64,'+value.data,file.name,edit);
+   });download.onclick=()=>safe(async()=>{const blob=await bytes(),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});remove.onclick=()=>{if(confirm('Remove this saved copy? Existing chat attachments may become unavailable.'))void safe(async()=>{await request('files-remove',{id:file.id});await refresh();});};move.setAttribute('aria-label','Move '+file.name);move.append(Object.assign(el('option','Root folder'),{value:''}));for(const f of data.folders)move.append(Object.assign(el('option',f.name),{value:f.id}));move.value=file.folderId||'';move.onchange=()=>safe(async()=>{await request('files-move',{id:file.id,folderId:move.value});await refresh();});row.append(name,info,attach,preview,download,move,remove);list.append(row);}
+  for(const file of data.downloads||[]){
+   const row=el('article');row.className='space-file';
+   row.append(el('strong',file.name||'Downloaded file'),el('small',downloadStatusLabel(file.state)||'Saved download'));
+   if(file.state==='complete'){
+    const open=el('button','Show download');open.onclick=()=>safe(()=>request('download-show',{id:file.id,taskId:file.taskId}));row.append(open);
+   }
+   list.append(row);
+  }
+  if(!list.childNodes.length)list.append(el('p','No files here yet. Drop files to save them.'));
+ }
+ const receive=files=>safe(async()=>{if(busy)throw Error('Files are still being saved.');busy=true;onBusy(true);try{if(files.length>100||[...files].reduce((n,f)=>n+f.size,0)>128*1024*1024)throw Error('Choose at most 100 files and 128 MB per batch.');const cache=new Map();for(const file of [...files]){let parent=folder;const segments=(file.webkitRelativePath||'').split('/').slice(0,-1);for(const segment of segments){if(!segment||['.','..'].includes(segment))continue;const key=parent+'/'+segment;if(!cache.has(key))cache.set(key,(await request('space-folder',{name:segment,parentId:parent})).id);parent=cache.get(key);}await uploadFiles([file],{request,attach:false,folderId:parent,scope:{workspaceId:state.workspaceId},status:value=>status.textContent=value});}await refresh();}catch(error){await refresh().catch(()=>{});throw error;}finally{busy=false;onBusy(false);picker.value='';}});
+ upload.onclick=()=>{picker.webkitdirectory=false;picker.click();};uploadFolder.onclick=()=>{picker.webkitdirectory=true;picker.click();};picker.onchange=()=>void receive(picker.files);newFolder.onclick=()=>{const name=globalThis.prompt('Folder name');if(name)void safe(async()=>{await request('space-folder',{name,parentId:folder});await refresh();});};search.oninput=()=>{query=search.value;void safe(refresh);};folders.onchange=()=>{folder=folders.value;void safe(refresh);};folders.ondragover=e=>e.preventDefault();folders.ondrop=e=>{const id=e.dataTransfer.getData('application/x-friday-file');if(id){e.preventDefault();void safe(async()=>{await request('files-move',{id,folderId:folder});await refresh();});}};container.ondragover=e=>{if([...e.dataTransfer.types].includes('Files'))e.preventDefault();};container.ondrop=e=>{if(e.dataTransfer.files.length){e.preventDefault();void receive(e.dataTransfer.files);}};await refresh();
+}

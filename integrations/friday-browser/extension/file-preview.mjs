@@ -1,0 +1,19 @@
+import './vendor/exceljs.min.js';
+import {dataTable,previewDialog} from './data-table.mjs';
+export function parseDelimited(text,delimiter=','){
+ text=text.replace(/^\ufeff/,'');const rows=[];let row=[],value='',quoted=false;for(let i=0;i<text.length;i++){const c=text[i];if(c==='"'){if(quoted&&text[i+1]==='"'){value+='"';i++;}else quoted=!quoted;}else if(c===delimiter&&!quoted){row.push(value);value='';}else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&text[i+1]==='\n')i++;row.push(value);rows.push(row);row=[];value='';}else value+=c;if(rows.length>10000||row.length>100)throw Error('Preview supports at most 10,000 rows and 100 columns.');}
+ if(quoted)throw Error('The file contains an unclosed quoted field.');if(value||row.length){row.push(value);rows.push(row);}if(rows.some(row=>row.length>100))throw Error('Preview supports at most 100 columns.');return rows;
+}
+export function validateWorkbookZip(buffer){const data=new DataView(buffer);let end=-1;for(let i=buffer.byteLength-22;i>=Math.max(0,buffer.byteLength-65557);i--)if(data.getUint32(i,true)===0x06054b50){end=i;break;}if(end<0)throw Error('Invalid XLSX archive.');const count=data.getUint16(end+10,true);let offset=data.getUint32(end+16,true),total=0;if(count>512)throw Error('Workbook is too complex for a local preview.');for(let i=0;i<count;i++){if(offset+46>buffer.byteLength||data.getUint32(offset,true)!==0x02014b50)throw Error('Invalid XLSX directory.');total+=data.getUint32(offset+24,true);if(total>16*1024*1024)throw Error('Expanded workbook is too large for preview.');offset+=46+data.getUint16(offset+28,true)+data.getUint16(offset+30,true)+data.getUint16(offset+32,true);}return true;}
+export async function openLocalPreview(file){
+ if(file.size>8*1024*1024)throw Error('Choose a file smaller than 8 MB for preview.');const extension=file.name.split('.').at(-1).toLowerCase();
+ if(['csv','tsv','xlsx'].includes(extension)){
+  let values;if(extension==='xlsx'){const workbook=new globalThis.ExcelJS.Workbook(),buffer=await file.arrayBuffer();validateWorkbookZip(buffer);await workbook.xlsx.load(buffer);const sheet=workbook.worksheets[0];if(!sheet)throw Error('No worksheet found.');values=[];sheet.eachRow((row,index)=>{if(index<=1001)values.push(row.values.slice(1,101).map(cell=>typeof cell==='object'&&cell!==null?cell instanceof Date?cell.toISOString():cell.result??cell.text??(cell.richText?cell.richText.map(part=>part.text).join(''):cell.formula?'='+cell.formula:'[Cell]'):cell));});}else values=parseDelimited(await file.text(),extension==='tsv'?'\t':',');
+  const header=values.shift()||[],rows=values.slice(0,1000).map(cells=>Object.fromEntries(cells.map((value,i)=>[(String(header[i]||'Column '+(i+1)))+' ['+(i+1)+']',value])));return previewDialog(file.name,dataTable(rows,{title:values.length>1000?'First 1,000 rows':'Local file preview'}));
+ }
+ if(extension==='pdf'){
+  if(!new TextDecoder().decode((await file.slice(0,5).arrayBuffer())).startsWith('%PDF-'))throw Error('This is not a PDF file.');const url=URL.createObjectURL(new Blob([file],{type:'application/pdf'})),content=document.createElement('div'),frame=document.createElement('iframe'),open=document.createElement('a');frame.src=url;frame.title=file.name;frame.className='pdf-preview';open.href=url;open.target='_blank';open.rel='noopener noreferrer';open.textContent='Open in browser PDF viewer';content.append(open,frame);const dialog=previewDialog(file.name,content);dialog.addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});return dialog;
+ }
+ if(['txt','md','json','log'].includes(extension)){const pre=document.createElement('pre'),text=await file.text();pre.className='text-file-preview';pre.textContent=text.slice(0,100000)+(text.length>100000?'\n\nPreview truncated; original file unchanged.':'');return previewDialog(file.name,pre);}
+ throw Error('Preview supports PDF, CSV, TSV, XLSX, text, Markdown and JSON.');
+}

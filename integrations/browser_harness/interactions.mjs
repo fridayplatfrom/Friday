@@ -35,3 +35,5 @@ export function interactionDefinitions(){
   buildViewNode:context=>context.state&&context.start?{key:context.key,kind:'friday-native-interaction',id:context.id,target:'chat',anchorSeq:context.state.seq,location:context.start.location||{kind:'unresolved'},visibility:'visible',data:context.state}:null,
  }));
 }
+
+export function screenshotDefinition(){return {kind:'friday-tool-screenshot',target:'chat',match:event=>{const m=event.data?.message;return event.type==='tool/result'&&!m?.isError&&m?.content?.some(b=>b.type==='image'&&b.attachment)&&/^[a-f0-9-]{36}$/i.test(m.toolCallId||m.callId||'')?{id:m.toolCallId||m.callId,role:'start',exclusive:false}:null;},start:(_c,{event})=>({callId:event.data.message.toolCallId||event.data.message.callId,seq:event.seq}),buildViewNode:c=>c.state&&c.start?{key:c.key,kind:'friday-tool-screenshot',id:c.id,target:'chat',groupTree:'turn',anchorSeq:c.state.seq,location:c.start.location?.kind==='step'?{kind:'turn',turn:c.start.location.turn}:c.start.location||{kind:'unresolved'},visibility:'visible',data:c.state}:null};}

@@ -1,6 +1,9 @@
 // A conservative local planning budget, not a claim about a website's hidden
 // context capacity. Harness uses it to schedule its own native compactor.
-export const FRIDAY_CONTEXT_WINDOW = 32768;
+// The installed registry alone is roughly 47K characters. A 32K planning window
+// compacted around 19K tokens and churned after only a few source reads. This is
+// a local planning budget; multipart admission still bounds website messages.
+export const FRIDAY_CONTEXT_WINDOW = 65536;
 export const FRIDAY_COMPACTION_POLICY = Object.freeze({
   provider:'browser-web', model:'chatgpt-web', thresholdRatio:0.6,
   headroomTokens:4096, retainTokens:2048, maxTokens:2048,

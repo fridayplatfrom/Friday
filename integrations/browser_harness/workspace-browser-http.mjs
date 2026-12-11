@@ -5,7 +5,7 @@ import {timingSafeEqual} from 'node:crypto';
 export function workspaceControlServer(manager,token){
  if(typeof token!=='string'||token.length<32)throw new Error('A private control token is required.');
  const expected=Buffer.from('Bearer '+token);
- const routes=new Set(['/select','/release','/checkpoint','/status','/acknowledge','/open','/review','/preview','/focus']);
+ const routes=new Set(['/select','/release','/checkpoint','/status','/acknowledge','/open','/review','/retire','/preview','/focus']);
  const server=createServer(async(req,res)=>{
   const reply=(status,value)=>{if(res.destroyed)return;res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));};
   const actual=Buffer.from(req.headers.authorization||'');
@@ -27,7 +27,9 @@ export function workspaceControlServer(manager,token){
    if(req.url==='/acknowledge'){workspace.state.acknowledge(input.id,input.sessionId,input.success!==false);return reply(200,{ok:true});}
    if(manager.running||manager.lease)throw new Error('A native browser action is active.');
    if(req.url==='/open'){manager.running=true;try{if(manager.nativeDesktop&&workspace.context&&workspace.nativeSession!==input.sessionId)await manager.closeWorkspace(workspace);await manager.context(workspace,{sessionId:input.sessionId});return reply(200,workspace.state.summary());}finally{manager.running=false;}}
-   workspace.state.review(input.id,input.decision,input.revision);return reply(200,workspace.state.summary());
+   if(req.url==='/retire')workspace.state.retire(input.id,input.revision);
+   else workspace.state.review(input.id,input.decision,input.revision);
+   return reply(200,workspace.state.summary());
   }catch(error){reply(409,{error:error.message});}
  });
  server.requestTimeout=10000;server.headersTimeout=10000;server.keepAliveTimeout=5000;server.maxHeadersCount=30;

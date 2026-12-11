@@ -244,7 +244,7 @@ answered that it would wait and that no file changes were confirmed, then receiv
 the restored notice and answered that it was ready. Its panel returned to ready.
 A fresh native ChatGPT message requesting `REFRESH_SYNC_OK` entered Harness once
 and completed in seven seconds after recovery. No notices appeared as native human
-tasks. Screenshot: `C:/Users/ankus/Pictures/Screenshots/chatgpt-harness-offline.png`.
+tasks. Screenshot: `<local screenshots>/chatgpt-harness-offline.png`.
 
 Another live refresh exposed website hydration removing the injected status panel.
 Version 0.3.3 reattaches a removed panel on the next heartbeat, covered by a DOM test.
@@ -328,7 +328,7 @@ The current web profile now uses this normal Chrome extension transport.
   `portfolio-demo/serve.mjs` worker. This is one successful build run, not a claim
   of universal unattended reliability.
 - The write created the 16,693-byte GOODBOY HTML/CSS/JavaScript landing page at
-  `C:/Users/ankus/Documents/deepseek-harness/default-workspace/portfolio-demo/index.html`.
+  `<Friday workspace>/portfolio-demo/index.html`.
   Independent HTTP verification returned 200 at `http://127.0.0.1:8008/`.
 - Browser review confirmed all five remote images loaded, empty-cart feedback,
   product addition and cart feedback. At 390px the page had no horizontal overflow.
